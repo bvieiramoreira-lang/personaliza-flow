@@ -743,7 +743,11 @@ let cachedProducts = [];
 async function loadProducts() {
   try {
     const res = await fetch('/api/products');
-    cachedProducts = await res.json();
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(data)) {
+      throw new Error((data && data.error) || `Erro HTTP ${res.status} ao carregar produtos.`);
+    }
+    cachedProducts = data;
 
     renderProductsSelect(cachedProducts);
     renderProductsTable(cachedProducts);
@@ -1600,17 +1604,42 @@ async function confirmAndCreateShipment(e) {
    ========================================================================== */
 let allDetailedShipments = [];
 window.allDetailedShipments = allDetailedShipments;
+let lastFilteredShipments = [];
+let lastFilteredIsActive = false;
+const SHIPMENTS_PAGE_SIZE = 50;
+let shipmentsVisibleCount = SHIPMENTS_PAGE_SIZE;
 
 async function loadShipments() {
   const container = document.getElementById('shipments-cards-container');
   if (!container) return;
 
   try {
-    const res = await fetch('/api/shipments');
-    const shipments = await res.json();
-    window.cachedShipments = shipments;
+    const res = await fetch('/api/shipments?include_details=1');
+    const payload = await res.json().catch(() => null);
 
-    if (!shipments || shipments.length === 0) {
+    if (!res.ok) {
+      const serverMsg = (payload && payload.error) ? payload.error : `Erro HTTP ${res.status} ao carregar remessas.`;
+      throw new Error(serverMsg);
+    }
+
+    if (!Array.isArray(payload)) {
+      throw new Error((payload && payload.error) || 'Resposta inválida do servidor ao listar remessas.');
+    }
+
+    const detailedShipments = payload.map(entry => {
+      if (entry && entry.shipment) {
+        return {
+          shipment: entry.shipment,
+          items: Array.isArray(entry.items) ? entry.items : [],
+          packages: Array.isArray(entry.packages) ? entry.packages : []
+        };
+      }
+      return { shipment: entry, items: [], packages: [] };
+    });
+
+    window.cachedShipments = detailedShipments.map(d => d.shipment);
+
+    if (detailedShipments.length === 0) {
       window.allDetailedShipments = [];
       populateShipmentClientFilter([]);
       const countBadge = document.getElementById('shipments-count-badge');
@@ -1625,32 +1654,13 @@ async function loadShipments() {
       return;
     }
 
-    // Buscar detalhes de cada remessa para exibir produtos e fotos
-    const detailedShipments = await Promise.all(
-      shipments.map(async s => {
-        try {
-          const detailRes = await fetch(`/api/shipments/${s.id}`);
-          if (detailRes.ok) {
-            const data = await detailRes.json();
-            if (s.client_name && !data.shipment.client_name) {
-              data.shipment.client_name = s.client_name;
-            }
-            if (s.client_email && !data.shipment.client_email) {
-              data.shipment.client_email = s.client_email;
-            }
-            return data;
-          }
-        } catch (e) {}
-        return { shipment: s, items: [], packages: [] };
-      })
-    );
-
     window.allDetailedShipments = detailedShipments;
+    shipmentsVisibleCount = SHIPMENTS_PAGE_SIZE;
     populateShipmentClientFilter(detailedShipments);
     filterShipments();
   } catch (err) {
     console.error('Erro ao carregar remessas:', err);
-    container.innerHTML = `<div class="card" style="color: var(--danger);">Erro ao carregar remessas: ${err.message}</div>`;
+    container.innerHTML = `<div class="card" style="color: var(--danger);">Erro ao carregar remessas: ${escapeHtml(err.message || 'Falha de comunicação')}</div>`;
   }
 }
 
@@ -1739,6 +1749,7 @@ function filterShipments() {
     // 3. Filtro por Termo de Busca
     if (searchFilter) {
       const matchCode = (s.code || '').toLowerCase().includes(searchFilter);
+      const matchExternalOrder = (s.external_order_id || '').toLowerCase().includes(searchFilter);
       const matchClient = (s.client_name || '').toLowerCase().includes(searchFilter);
       const matchRecipient = (s.recipient_name || '').toLowerCase().includes(searchFilter);
       const matchCity = (s.dest_city || '').toLowerCase().includes(searchFilter);
@@ -1750,7 +1761,7 @@ function filterShipments() {
         (it.product_code || '').toLowerCase().includes(searchFilter)
       );
 
-      if (!matchCode && !matchClient && !matchRecipient && !matchCity && !matchState && !matchTracking && !matchCarrier && !matchItems) {
+      if (!matchCode && !matchExternalOrder && !matchClient && !matchRecipient && !matchCity && !matchState && !matchTracking && !matchCarrier && !matchItems) {
         return false;
       }
     }
@@ -1767,6 +1778,7 @@ function filterShipments() {
     }
   }
 
+  shipmentsVisibleCount = SHIPMENTS_PAGE_SIZE;
   renderShipmentCards(filtered, isFilterActive);
 }
 
@@ -1786,9 +1798,22 @@ window.filterShipments = filterShipments;
 window.clearShipmentFilters = clearShipmentFilters;
 window.populateShipmentClientFilter = populateShipmentClientFilter;
 
+function loadMoreShipments(showAll = false) {
+  if (showAll) {
+    shipmentsVisibleCount = lastFilteredShipments.length;
+  } else {
+    shipmentsVisibleCount += SHIPMENTS_PAGE_SIZE;
+  }
+  renderShipmentCards(lastFilteredShipments, lastFilteredIsActive);
+}
+window.loadMoreShipments = loadMoreShipments;
+
 function renderShipmentCards(detailedShipments, isFiltered = false) {
   const container = document.getElementById('shipments-cards-container');
   if (!container) return;
+
+  lastFilteredShipments = Array.isArray(detailedShipments) ? detailedShipments : [];
+  lastFilteredIsActive = Boolean(isFiltered);
 
   if (!detailedShipments || detailedShipments.length === 0) {
     if (isFiltered) {
@@ -1810,7 +1835,10 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
     return;
   }
 
-  container.innerHTML = detailedShipments.map(({ shipment, items, packages }) => {
+  const visibleList = detailedShipments.slice(0, shipmentsVisibleCount);
+  const remainingCount = detailedShipments.length - visibleList.length;
+
+  const cardsHtml = visibleList.map(({ shipment, items, packages }) => {
     const s = shipment;
     const firstItem = items && items.length > 0 ? items[0] : null;
     const totalItemsCount = items ? items.reduce((acc, i) => acc + i.quantity, 0) : 0;
@@ -1951,6 +1979,22 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
       </div>
     `;
   }).join('');
+
+  const loadMoreHtml = remainingCount > 0 ? `
+    <div class="card" style="text-align: center; padding: 1.25rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.75rem;">
+      <span style="font-size: 0.85rem; color: var(--text-muted);">
+        Mostrando <strong>${visibleList.length}</strong> de <strong>${detailedShipments.length}</strong> remessas
+      </span>
+      <button type="button" class="btn btn-secondary btn-sm" style="background: #ffffff; border: 1px solid #cbd5e1; color: #334155;" onclick="loadMoreShipments(false)">
+        Carregar mais ${Math.min(SHIPMENTS_PAGE_SIZE, remainingCount)}
+      </button>
+      <button type="button" class="btn btn-secondary btn-sm" style="background: #ffffff; border: 1px solid #cbd5e1; color: #334155;" onclick="loadMoreShipments(true)">
+        Mostrar todas (${detailedShipments.length})
+      </button>
+    </div>
+  ` : '';
+
+  container.innerHTML = cardsHtml + loadMoreHtml;
 }
 
 /* --------------------------------------------------------------------------
@@ -4840,9 +4884,15 @@ async function loadClientProducts(clientId) {
 
   try {
     const res = await fetch(`/api/products?client_id=${clientId}`);
-    const prods = await res.json();
+    const prods = await res.json().catch(() => null);
 
-    if (!prods || prods.length === 0) {
+    if (!res.ok || !Array.isArray(prods)) {
+      const msg = (prods && prods.error) ? prods.error : `Erro HTTP ${res.status} ao carregar produtos.`;
+      tbody.innerHTML = `<tr><td colspan="5" style="color: #ef4444;">Erro ao carregar produtos: ${escapeHtml(msg)}</td></tr>`;
+      return;
+    }
+
+    if (prods.length === 0) {
       tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">Nenhum produto cadastrado para este cliente.</td></tr>';
       return;
     }

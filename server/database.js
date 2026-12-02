@@ -9,9 +9,11 @@ if (!fs.existsSync(dbDir)) {
 
 const dbPath = path.join(dbDir, 'personaliza_flow.db');
 const db = new sqlite3.Database(dbPath);
+db.configure('busyTimeout', 10000);
 
 db.serialize(() => {
-  // Ativar FK
+  // Melhorar concorrência de leitura/escrita em lote e ativar FK
+  db.run("PRAGMA journal_mode = WAL;", () => {});
   db.run("PRAGMA foreign_keys = ON;");
 
   // Tabela de Clientes e Usuários da Plataforma
@@ -354,6 +356,11 @@ db.serialize(() => {
   db.run(`ALTER TABLE shipments ADD COLUMN recipient_phone TEXT`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN recipient_email TEXT`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN dest_neighborhood TEXT`, () => {});
+
+  // Índices não-destrutivos para carregamento em lote e idempotência de integração
+  db.run(`CREATE INDEX IF NOT EXISTS idx_shipments_client_ext_order ON shipments(client_id, external_order_id)`, () => {});
+  db.run(`CREATE INDEX IF NOT EXISTS idx_shipment_items_shipment_id ON shipment_items(shipment_id)`, () => {});
+  db.run(`CREATE INDEX IF NOT EXISTS idx_shipment_packages_shipment_id ON shipment_packages(shipment_id)`, () => {});
 
   // 5. Itens do Pedido da Loja Virtual
   db.run(`

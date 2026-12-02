@@ -45,21 +45,32 @@ app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 // 4. Rate Limiter Global para rotas de API (Item 17 - Limite de tentativas)
 const apiRateMap = new Map();
 const API_WINDOW_MS = 60 * 1000; // 1 minuto
-const API_MAX_REQUESTS = 240; // máx 240 req/min por IP
+const API_MAX_REQUESTS = 600; // máx 600 req/min por IP para uso geral do painel
+const INTEGRATION_MAX_REQUESTS = 1500; // máx 1500 req/min por IP para envios em lote via API v1
 
 app.use('/api', (req, res, next) => {
   const xff = req.headers['x-forwarded-for'];
   const ip = xff ? String(xff).split(',')[0].trim() : (req.ip || req.socket?.remoteAddress || 'unknown');
+  const isIntegrationV1 = (req.path || '').startsWith('/integrations/v1/');
+  const bucketKey = `${isIntegrationV1 ? 'int' : 'api'}:${ip}`;
+  const maxReqs = isIntegrationV1 ? INTEGRATION_MAX_REQUESTS : API_MAX_REQUESTS;
   const now = Date.now();
-  const entry = apiRateMap.get(ip);
+
+  if (apiRateMap.size > 5000) {
+    for (const [k, v] of apiRateMap.entries()) {
+      if (now - v.windowStart > API_WINDOW_MS) apiRateMap.delete(k);
+    }
+  }
+
+  const entry = apiRateMap.get(bucketKey);
 
   if (!entry || now - entry.windowStart > API_WINDOW_MS) {
-    apiRateMap.set(ip, { count: 1, windowStart: now });
+    apiRateMap.set(bucketKey, { count: 1, windowStart: now });
     return next();
   }
 
   entry.count += 1;
-  if (entry.count > API_MAX_REQUESTS) {
+  if (entry.count > maxReqs) {
     return res.status(429).json({
       error: 'Limite de requisições excedido. Aguarde alguns segundos e tente novamente.'
     });

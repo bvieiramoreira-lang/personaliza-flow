@@ -173,7 +173,7 @@ router.post('/', (req, res) => {
     return res.status(400).json({ error: 'CEP de destino é obrigatório.' });
   }
 
-  const code = 'FLOW-' + Date.now().toString(36).toUpperCase();
+  const code = 'FLOW-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
 
   const insertShipment = `
     INSERT INTO shipments (
@@ -330,7 +330,7 @@ router.post('/', (req, res) => {
   }
 });
 
-// 4. Listar solicitações de envio (suporta filtro por client_id e isolamento multi-tenant)
+// 4. Listar solicitações de envio (suporta filtro por client_id, isolamento multi-tenant e include_details=1 em lote)
 router.get('/', (req, res) => {
   let query = `
     SELECT 
@@ -361,11 +361,70 @@ router.get('/', (req, res) => {
     }
   }
 
-  query += ' ORDER BY s.created_at DESC';
+  query += ' ORDER BY s.created_at DESC, s.id DESC';
 
-  db.all(query, params, (err, rows) => {
+  const includeDetails = req.query.include_details === '1' || req.query.include_details === 'true';
+
+  db.all(query, params, async (err, rows) => {
     if (err) return res.status(500).json({ error: err.message });
-    res.json(rows || []);
+    const shipmentsList = rows || [];
+
+    if (!includeDetails || shipmentsList.length === 0) {
+      return res.json(shipmentsList);
+    }
+
+    try {
+      const ids = shipmentsList.map(r => r.id);
+      const CHUNK_SIZE = 400; // Respeitar limite de parâmetros do SQLite
+      const itemsByShipment = new Map();
+      const packagesByShipment = new Map();
+
+      const queryAll = (sql, p) => new Promise((resolve, reject) => {
+        db.all(sql, p, (qErr, qRows) => (qErr ? reject(qErr) : resolve(qRows || [])));
+      });
+
+      for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+        const chunk = ids.slice(i, i + CHUNK_SIZE);
+        const placeholders = chunk.map(() => '?').join(',');
+
+        const [chunkItems, chunkPackages] = await Promise.all([
+          queryAll(
+            `SELECT si.*, p.code as product_code, p.name as product_name, p.image_url
+             FROM shipment_items si
+             LEFT JOIN products p ON si.product_id = p.id
+             WHERE si.shipment_id IN (${placeholders})`,
+            chunk
+          ),
+          queryAll(
+            `SELECT * FROM shipment_packages
+             WHERE shipment_id IN (${placeholders})
+             ORDER BY volume_number ASC`,
+            chunk
+          )
+        ]);
+
+        chunkItems.forEach(it => {
+          if (!itemsByShipment.has(it.shipment_id)) itemsByShipment.set(it.shipment_id, []);
+          itemsByShipment.get(it.shipment_id).push(it);
+        });
+
+        chunkPackages.forEach(pkg => {
+          if (!packagesByShipment.has(pkg.shipment_id)) packagesByShipment.set(pkg.shipment_id, []);
+          packagesByShipment.get(pkg.shipment_id).push(pkg);
+        });
+      }
+
+      const detailed = shipmentsList.map(s => ({
+        shipment: s,
+        items: itemsByShipment.get(s.id) || [],
+        packages: packagesByShipment.get(s.id) || []
+      }));
+
+      res.json(detailed);
+    } catch (detailErr) {
+      console.error('Erro ao carregar detalhes em lote das remessas:', detailErr);
+      res.status(500).json({ error: 'Erro ao carregar detalhes das remessas.' });
+    }
   });
 });
 

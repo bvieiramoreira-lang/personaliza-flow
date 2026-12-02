@@ -13,6 +13,13 @@ function generateWebhookSecret() {
   return 'whsec_' + crypto.randomBytes(16).toString('hex');
 }
 
+function generateShipmentCode() {
+  const year = new Date().getFullYear();
+  const ts = Date.now().toString(36).toUpperCase().slice(-4);
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `ENV-${year}-${ts}${rand}`;
+}
+
 function getStatusLabel(status) {
   const map = {
     em_aberto: 'Em aberto (Recebido / Aguardando conferência)',
@@ -600,6 +607,54 @@ router.post('/v1/orders', async (req, res) => {
   }
 
   try {
+    // 0. Idempotência: se já existe remessa com o mesmo external_order_id para este cliente, retorna sem duplicar nem abater estoque de novo
+    if (externalOrderId) {
+      const existingShipment = await new Promise((resolve) => {
+        db.get(
+          `SELECT * FROM shipments WHERE client_id = ? AND external_order_id = ? ORDER BY id DESC LIMIT 1`,
+          [clientId, externalOrderId],
+          (err, row) => resolve(!err && row ? row : null)
+        );
+      });
+
+      if (existingShipment) {
+        const existingItems = await new Promise((resolve) => {
+          db.all(
+            `SELECT si.quantity, p.code as sku, p.name
+             FROM shipment_items si
+             LEFT JOIN products p ON si.product_id = p.id
+             WHERE si.shipment_id = ?`,
+            [existingShipment.id],
+            (err, rows) => resolve(!err && rows ? rows : [])
+          );
+        });
+
+        return res.status(200).json({
+          success: true,
+          duplicate: true,
+          message: 'Pedido já recebido anteriormente no Personaliza Flow (idempotência por external_order_id).',
+          shipment: {
+            id: existingShipment.id,
+            shipment_code: existingShipment.code,
+            external_order_id: existingShipment.external_order_id,
+            status: existingShipment.status,
+            status_label: getStatusLabel(existingShipment.status),
+            carrier: existingShipment.selected_carrier,
+            service: existingShipment.selected_service,
+            delivery_days: existingShipment.delivery_days,
+            freight_price: existingShipment.final_freight_price,
+            total_volumes: existingShipment.total_volumes,
+            total_weight: existingShipment.total_weight,
+            items: existingItems.map(i => ({
+              sku: i.sku,
+              name: i.name,
+              quantity: i.quantity
+            }))
+          }
+        });
+      }
+    }
+
     // Buscar todos os produtos do cliente no Flow
     const clientProducts = await new Promise((resolve, reject) => {
       const sql = `
@@ -686,72 +741,93 @@ router.post('/v1/orders', async (req, res) => {
     const finalFreightPrice = selectedQuote ? selectedQuote.final_price : 28.0;
     const deliveryDays = selectedQuote ? selectedQuote.delivery_days : 5;
 
-    const code = `ENV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    // 3. Gravar remessa em shipments (com código único de alta entropia e retry em caso de colisão)
+    let code = generateShipmentCode();
+    const insertSql = `
+      INSERT INTO shipments (
+        code, client_id, parent_client_id, billing_client_id, billing_cnpj, billing_name,
+        external_order_id, origin_channel,
+        recipient_name, recipient_document, recipient_phone, recipient_email,
+        dest_cep, dest_address, dest_number, dest_complement, dest_neighborhood, dest_city, dest_state,
+        selected_carrier, selected_service, quoted_freight_cost, markup_percent, final_freight_price,
+        delivery_days, total_volumes, total_weight, is_manual_override, status, payment_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'api_integration', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'em_aberto', 'em_aberto')
+    `;
 
-    // 3. Gravar remessa em shipments (com status 'em_aberto' e origin_channel 'api_integration')
-    const newShipmentId = await new Promise((resolve, reject) => {
-      const insertSql = `
-        INSERT INTO shipments (
-          code, client_id, parent_client_id, billing_client_id, billing_cnpj, billing_name,
-          external_order_id, origin_channel,
-          recipient_name, recipient_document, recipient_phone, recipient_email,
-          dest_cep, dest_address, dest_number, dest_complement, dest_neighborhood, dest_city, dest_state,
-          selected_carrier, selected_service, quoted_freight_cost, markup_percent, final_freight_price,
-          delivery_days, total_volumes, total_weight, is_manual_override, status, payment_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'api_integration', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'em_aberto', 'em_aberto')
-      `;
-      db.run(
-        insertSql,
-        [
-          code,
-          clientId,
-          authConfig.parent_client_id || null,
-          clientId,
-          authConfig.client_cnpj || '',
-          authConfig.client_name || '',
-          externalOrderId || null,
-          recipientName,
-          recipientDoc || null,
-          recipientPhone || null,
-          recipientEmail || null,
-          rawCep,
-          street,
-          number,
-          complement,
-          neighborhood,
-          city,
-          state,
-          carrierName,
-          serviceName,
-          baseFreightCost,
-          effectiveMarkup,
-          finalFreightPrice,
-          deliveryDays,
-          totalVolumes,
-          totalWeight
-        ],
-        function (err) {
-          if (err) return reject(err);
-          resolve(this.lastID);
+    let newShipmentId = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        newShipmentId = await new Promise((resolve, reject) => {
+          db.run(
+            insertSql,
+            [
+              code,
+              clientId,
+              authConfig.parent_client_id || null,
+              clientId,
+              authConfig.client_cnpj || '',
+              authConfig.client_name || '',
+              externalOrderId || null,
+              recipientName,
+              recipientDoc || null,
+              recipientPhone || null,
+              recipientEmail || null,
+              rawCep,
+              street,
+              number,
+              complement,
+              neighborhood,
+              city,
+              state,
+              carrierName,
+              serviceName,
+              baseFreightCost,
+              effectiveMarkup,
+              finalFreightPrice,
+              deliveryDays,
+              totalVolumes,
+              totalWeight
+            ],
+            function (err) {
+              if (err) return reject(err);
+              resolve(this.lastID);
+            }
+          );
+        });
+        break;
+      } catch (insErr) {
+        const isCodeCollision = insErr && insErr.code === 'SQLITE_CONSTRAINT' && String(insErr.message || '').includes('shipments.code');
+        if (isCodeCollision && attempt < 4) {
+          code = generateShipmentCode();
+          continue;
         }
-      );
+        throw insErr;
+      }
+    }
+
+    const runDb = (sql, params) => new Promise((resolve, reject) => {
+      db.run(sql, params, function (err) {
+        if (err) return reject(err);
+        resolve(this);
+      });
     });
 
-    // 4. Inserir itens da remessa e descontar estoque no Flow
+    // 4. Inserir itens da remessa e descontar estoque no Flow (aguardando conclusão)
     for (const item of resolvedItems) {
-      db.run(
+      await runDb(
         `INSERT INTO shipment_items (shipment_id, product_id, quantity) VALUES (?, ?, ?)`,
         [newShipmentId, item.product.id, item.quantity]
       );
-      db.run(
+      await runDb(
         `UPDATE products SET stock_qty = MAX(0, COALESCE(stock_qty, 0) - ?) WHERE id = ?`,
         [item.quantity, item.product.id]
       );
     }
 
-    // 5. Inserir volumes calculados
-    calculatedPackages.forEach((p, idx) => {
-      db.run(
+    // 5. Inserir volumes calculados (aguardando conclusão)
+    for (let idx = 0; idx < calculatedPackages.length; idx++) {
+      const p = calculatedPackages[idx];
+      await runDb(
         `INSERT INTO shipment_packages (shipment_id, volume_number, product_id, weight, height, width, length)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [
@@ -764,7 +840,7 @@ router.post('/v1/orders', async (req, res) => {
           parseFloat(p.length) || 10
         ]
       );
-    });
+    }
 
     const responsePayload = {
       success: true,
