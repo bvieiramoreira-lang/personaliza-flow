@@ -362,6 +362,7 @@ db.serialize(() => {
   db.run(`ALTER TABLE shipments ADD COLUMN melhor_envio_status TEXT`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN melhor_envio_label_url TEXT`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN melhor_envio_error TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN fixed_fee REAL DEFAULT 0`, () => {});
 
   // Índices não-destrutivos para carregamento em lote e idempotência de integração
   db.run(`CREATE INDEX IF NOT EXISTS idx_shipments_client_ext_order ON shipments(client_id, external_order_id)`, () => {});

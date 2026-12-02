@@ -877,9 +877,9 @@ function renderMyProductsCatalog(products) {
 
   container.innerHTML = products.map(p => {
     const imgSrc = p.image_url || '/images/garrafa.png';
-    const totalStock = p.stock_qty !== undefined && p.stock_qty !== null ? p.stock_qty : 100;
+    const totalStock = p.stock_qty !== undefined && p.stock_qty !== null ? Number(p.stock_qty) : 0;
     const inCartQty = cartItemsMap[p.id] || 0;
-    const availableStock = Math.max(0, totalStock - inCartQty);
+    const availableStock = totalStock - inCartQty;
 
     const unitWeight = parseFloat(p.unit_weight !== undefined ? p.unit_weight : p.unit_weight_kg || 0);
     const unitLength = p.unit_length !== undefined ? p.unit_length : p.unit_length_cm || 0;
@@ -887,9 +887,9 @@ function renderMyProductsCatalog(products) {
     const unitHeight = p.unit_height !== undefined ? p.unit_height : p.unit_height_cm || 0;
     const safeName = p.name.replace(/'/g, "\\'");
 
-    const isOutOfStock = availableStock <= 0;
-    const stockBadgeHTML = isOutOfStock
-      ? `<span class="product-card-stock-qty" style="color: #ef4444; font-weight: 800;">Esgotado (${inCartQty > 0 ? inCartQty + ' un no carrinho' : '0 un'})</span>`
+    const isNegativeOrZero = availableStock <= 0;
+    const stockBadgeHTML = isNegativeOrZero
+      ? `<span class="product-card-stock-qty" style="color: #dc2626; font-weight: 800;">${availableStock} un${inCartQty > 0 ? ' (' + inCartQty + ' no carrinho)' : ''}</span>`
       : `<span class="product-card-stock-qty" style="color: #16a34a; font-weight: 700;">${availableStock} un</span>`;
 
     const orderBadgeHTML = p.order_number 
@@ -923,10 +923,10 @@ function renderMyProductsCatalog(products) {
           <div class="product-card-footer" style="display: flex; gap: 0.4rem; width: 100%; margin-top: auto; padding-top: 0.75rem; align-items: flex-end;">
             <div style="display: flex; flex-direction: column; gap: 0.2rem; width: 68px; flex-shrink: 0;">
               <span style="font-size: 0.68rem; color: var(--text-muted); font-weight: 700;">QTD:</span>
-              <input type="number" id="catalog-qty-${p.id}" value="${isOutOfStock ? 0 : 1}" min="1" max="${availableStock}" ${isOutOfStock ? 'disabled' : ''} style="width: 100%; padding: 0.45rem 0.2rem; border: 1px solid var(--border-color); border-radius: 8px; font-weight: 700; text-align: center; font-size: 0.9rem;">
+              <input type="number" id="catalog-qty-${p.id}" value="1" min="1" style="width: 100%; padding: 0.45rem 0.2rem; border: 1px solid var(--border-color); border-radius: 8px; font-weight: 700; text-align: center; font-size: 0.9rem;">
             </div>
-            <button class="btn btn-primary" ${isOutOfStock ? 'disabled' : ''} style="flex: 1; padding: 0.5rem 0.35rem; white-space: nowrap; font-size: 0.78rem; font-weight: 700; justify-content: center; height: 36px; line-height: 1;" onclick="addCatalogItemToCart(${p.id}, '${safeName}', ${availableStock})">
-              ${isOutOfStock ? 'Sem Estoque' : 'Enviar Carrinho'}
+            <button class="btn btn-primary" style="flex: 1; padding: 0.5rem 0.35rem; white-space: nowrap; font-size: 0.78rem; font-weight: 700; justify-content: center; height: 36px; line-height: 1;" onclick="addCatalogItemToCart(${p.id}, '${safeName}')">
+              Enviar Carrinho
             </button>
           </div>
         </div>
@@ -961,17 +961,12 @@ function openImagePreview(imgSrc, productName) {
   openModal('modal-image-preview');
 }
 
-async function addCatalogItemToCart(productId, productName, maxAvailable) {
+async function addCatalogItemToCart(productId, productName) {
   const input = document.getElementById(`catalog-qty-${productId}`);
   const qtyVal = input ? parseInt(input.value, 10) : 1;
 
   if (isNaN(qtyVal) || qtyVal <= 0) {
     showToast('Por favor, informe uma quantidade válida!', 'error');
-    return;
-  }
-
-  if (maxAvailable !== undefined && qtyVal > maxAvailable) {
-    showToast(`A quantidade (${qtyVal} un) excede o estoque disponível (${maxAvailable} un)!`, 'error');
     return;
   }
 
@@ -1042,7 +1037,7 @@ function renderProductsTable(products) {
             ${p.image_url ? `<img src="${p.image_url}" style="width: 28px; height: 28px; object-fit: cover; border-radius: 4px;" onerror="this.style.display='none'">` : ''}
             <div>
               <strong>${p.name}</strong><br>
-              <small style="color: var(--text-muted);">Estoque: ${stockVal} un</small>
+              <small style="color: ${Number(stockVal) <= 0 ? '#dc2626; font-weight: 700;' : 'var(--text-muted);'}">Estoque: ${stockVal} un</small>
             </div>
           </div>
         </td>
@@ -1521,6 +1516,7 @@ async function confirmAndCreateShipment(e) {
         selected_service: selectedQuoteOption.service,
         quoted_freight_cost: selectedQuoteOption.cost_price ?? selectedQuoteOption.raw_price ?? 0,
         markup_percent: selectedQuoteOption.markup_percent,
+        fixed_fee: selectedQuoteOption.fixed_fee || 0,
         final_freight_price: selectedQuoteOption.final_price,
         delivery_days: selectedQuoteOption.delivery_days,
         cart_items: selectedItems.map(item => ({
@@ -2100,6 +2096,36 @@ function toggleSelectAllVisibleShipments(checked) {
   updateShipmentsBulkToolbar();
 }
 
+function selectBatchShipments(customQty) {
+  const inputEl = document.getElementById('input-select-batch-qty');
+  const parsed = parseInt(customQty !== undefined ? customQty : (inputEl ? inputEl.value : 50), 10);
+  const qty = (!isNaN(parsed) && parsed > 0) ? parsed : 50;
+
+  const list = Array.isArray(lastFilteredShipments) ? lastFilteredShipments : [];
+  if (list.length === 0) {
+    return showToast('Nenhuma remessa disponível no filtro atual.', 'warning');
+  }
+
+  window.selectedShipmentIds.clear();
+  const targetSlice = list.slice(0, qty);
+  targetSlice.forEach(d => {
+    if (d && d.shipment && d.shipment.id) {
+      window.selectedShipmentIds.add(Number(d.shipment.id));
+    }
+  });
+
+  document.querySelectorAll('.shipment-select-checkbox').forEach(cb => {
+    const id = Number(cb.getAttribute('data-shipment-id'));
+    const isSel = window.selectedShipmentIds.has(id);
+    cb.checked = isSel;
+    const card = cb.closest('.shipment-card');
+    if (card) card.style.boxShadow = isSel ? '0 0 0 2px #7c3aed' : '';
+  });
+
+  updateShipmentsBulkToolbar();
+  showToast(`${window.selectedShipmentIds.size} remessa(s) selecionada(s) em lote!`, 'info');
+}
+
 function selectAllFilteredShipments() {
   (lastFilteredShipments || []).forEach(d => {
     if (d && d.shipment && d.shipment.id) {
@@ -2129,9 +2155,16 @@ function clearShipmentSelection() {
 
 window.toggleShipmentSelection = toggleShipmentSelection;
 window.toggleSelectAllVisibleShipments = toggleSelectAllVisibleShipments;
+window.selectBatchShipments = selectBatchShipments;
 window.selectAllFilteredShipments = selectAllFilteredShipments;
 window.clearShipmentSelection = clearShipmentSelection;
 window.updateShipmentsBulkToolbar = updateShipmentsBulkToolbar;
+
+document.getElementById('input-select-batch-qty')?.addEventListener('input', (e) => {
+  const v = parseInt(e.target.value, 10);
+  const btn = document.getElementById('btn-select-batch-qty');
+  if (btn) btn.textContent = (!isNaN(v) && v > 0) ? `Selecionar ${v}` : 'Selecionar lote';
+});
 
 // --- Modal Alterar Status em Lote ---
 function openBulkStatusModal() {
@@ -2267,6 +2300,11 @@ async function openMelhorEnvioBatchModal(focusMode = 'cart') {
     if (nonCommChk && acc.non_commercial !== undefined) {
       nonCommChk.checked = Boolean(acc.non_commercial);
       toggleMeBatchInvoiceInput();
+    }
+
+    const unitValInput = document.getElementById('me-batch-unit-value');
+    if (unitValInput && acc.default_declared_unit_value !== undefined && acc.default_declared_unit_value !== null) {
+      unitValInput.value = Number(acc.default_declared_unit_value).toFixed(2);
     }
 
     if (banner) {
@@ -2548,13 +2586,14 @@ async function syncMelhorEnvioTrackings() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Erro ao sincronizar rastreios.');
 
-    showToast(data.message || 'Rastreios sincronizados!', 'success');
+    showToast(data.message || 'Rastreios e valores sincronizados!', 'success');
     await loadShipments();
+    if (typeof loadBillingData === 'function') loadBillingData();
     if (typeof refreshSystemNotifications === 'function') refreshSystemNotifications();
   } catch (err) {
     showToast(err.message || 'Erro ao sincronizar rastreios.', 'error');
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = origText || 'Sincronizar Rastreios (ME)'; }
+    if (btn) { btn.disabled = false; btn.textContent = origText || 'Sincronizar Rastreios & Valores (ME)'; }
   }
 }
 window.syncMelhorEnvioTrackings = syncMelhorEnvioTrackings;
@@ -2982,12 +3021,16 @@ async function loadSettings() {
 
     const originInput = document.getElementById('input-origin-cep');
     const markupInput = document.getElementById('input-markup-percent');
+    const fixedFeeInput = document.getElementById('input-fixed-fee');
+    const declaredValInput = document.getElementById('input-declared-unit-value');
     const envInput = document.getElementById('input-melhor-envio-env');
     const tokenInput = document.getElementById('input-melhor-envio-token');
     const statusBadge = document.getElementById('badge-melhor-envio-status');
 
     if (originInput) originInput.value = settings.origin_cep || '88133700';
     if (markupInput) markupInput.value = settings.default_markup_percent ?? 10;
+    if (fixedFeeInput) fixedFeeInput.value = settings.default_fixed_fee ?? 0;
+    if (declaredValInput) declaredValInput.value = settings.default_declared_unit_value ?? 10;
     if (envInput) envInput.value = settings.melhor_envio_env || 'production';
     if (tokenInput) {
       tokenInput.value = '';
@@ -3135,6 +3178,7 @@ async function testMelhorEnvioQuote() {
               <th>Prazo</th>
               <th>Custo Melhor Envio</th>
               <th>+ Sua %</th>
+              <th>+ Valor Fixo</th>
               <th>Valor Final no Flow</th>
             </tr>
           </thead>
@@ -3145,6 +3189,7 @@ async function testMelhorEnvioQuote() {
                 <td>${q.delivery_days} dias úteis</td>
                 <td style="color: #475569; font-weight: 600;">R$ ${(Number(q.raw_price) || 0).toFixed(2).replace('.', ',')}</td>
                 <td style="color: #d97706; font-weight: 700;">+${q.markup_percent}% (R$ ${(Number(q.markup_value) || 0).toFixed(2).replace('.', ',')})</td>
+                <td style="color: #0284c7; font-weight: 700;">+ R$ ${(Number(q.fixed_fee) || 0).toFixed(2).replace('.', ',')}</td>
                 <td style="color: var(--primary); font-weight: 800;">R$ ${(Number(q.final_price) || 0).toFixed(2).replace('.', ',')}</td>
               </tr>
             `).join('')}
@@ -3362,6 +3407,8 @@ function initFormEvents() {
     e.preventDefault();
     const cep = document.getElementById('input-origin-cep').value;
     const markup = document.getElementById('input-markup-percent').value;
+    const fixedFee = document.getElementById('input-fixed-fee')?.value ?? '0';
+    const declaredVal = document.getElementById('input-declared-unit-value')?.value ?? '10';
     const meEnv = document.getElementById('input-melhor-envio-env')?.value || 'production';
     const meToken = document.getElementById('input-melhor-envio-token')?.value || '';
 
@@ -3371,7 +3418,9 @@ function initFormEvents() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           origin_cep: cep,
-          default_markup_percent: parseFloat(markup),
+          default_markup_percent: parseFloat(String(markup).replace(',', '.')) || 0,
+          default_fixed_fee: parseFloat(String(fixedFee).replace(',', '.')) || 0,
+          default_declared_unit_value: parseFloat(String(declaredVal).replace(',', '.')) || 10,
           melhor_envio_env: meEnv,
           melhor_envio_token: meToken
         })
@@ -5571,17 +5620,23 @@ async function loadClientProducts(clientId) {
       return;
     }
 
-    tbody.innerHTML = prods.map(p => `
+    tbody.innerHTML = prods.map(p => {
+      const sq = Number(p.stock_qty) || 0;
+      const badgeStyle = sq <= 0
+        ? 'background: #fef2f2; color: #dc2626; border: 1px solid #fecaca;'
+        : '';
+      return `
       <tr>
         <td style="font-weight: 700;">${escapeHtml(p.code)}</td>
         <td>${escapeHtml(p.name)}</td>
-        <td><span class="badge badge-success">${p.stock_qty || 0} un</span></td>
+        <td><span class="badge ${sq <= 0 ? '' : 'badge-success'}" style="${badgeStyle}">${sq} un</span></td>
         <td>${p.unit_weight || 0} kg</td>
         <td>
           <button class="btn btn-secondary btn-sm" onclick="editProduct(${p.id})">Editar</button>
         </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="5" style="color: #ef4444;">Erro ao carregar produtos.</td></tr>`;
   }

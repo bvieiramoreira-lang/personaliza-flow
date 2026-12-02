@@ -12,6 +12,8 @@ const SENDER_SETTING_KEYS = [
   'melhor_envio_env',
   'origin_cep',
   'default_markup_percent',
+  'default_fixed_fee',
+  'default_declared_unit_value',
   'sender_name',
   'sender_company_document',
   'sender_document',
@@ -106,6 +108,9 @@ function getMelhorEnvioConfig() {
         const env = (map.melhor_envio_env || process.env.MELHOR_ENVIO_ENV || 'production').trim();
         const token = (map.melhor_envio_token || process.env.MELHOR_ENVIO_TOKEN || '').trim();
         const hasToken = Boolean(token && token !== 'your_melhor_envio_token_here');
+        const parsedMarkup = parseFloat(map.default_markup_percent ?? process.env.DEFAULT_MARKUP_PERCENT ?? 10);
+        const parsedFixed = parseFloat(map.default_fixed_fee ?? process.env.DEFAULT_FIXED_FEE ?? 0);
+        const parsedDeclared = parseFloat(map.default_declared_unit_value ?? 10);
 
         resolve({
           token,
@@ -114,7 +119,9 @@ function getMelhorEnvioConfig() {
           baseUrl: getBaseUrl(env),
           cartDashboardUrl: getCartDashboardUrl(env),
           originCep: onlyDigits(map.origin_cep || process.env.ORIGIN_CEP || '88133700'),
-          defaultMarkup: parseFloat(map.default_markup_percent ?? process.env.DEFAULT_MARKUP_PERCENT ?? 10) || 10,
+          defaultMarkup: isNaN(parsedMarkup) ? 10 : Math.max(0, parsedMarkup),
+          defaultFixedFee: isNaN(parsedFixed) ? 0 : Math.max(0, parsedFixed),
+          defaultDeclaredUnitValue: isNaN(parsedDeclared) ? 10 : Math.max(1, parsedDeclared),
           defaultServiceId: (map.melhor_envio_default_service_id || 'auto').trim(),
           nonCommercial: map.melhor_envio_non_commercial === undefined ? true : map.melhor_envio_non_commercial !== '0',
           sender: {
@@ -370,8 +377,16 @@ async function addShipmentToCart({
     tags.push({ tag: `PED-${shipment.external_order_id}` });
   }
 
+  // Correios (PAC=1, SEDEX=2, Mini Envios=17) aceita seguro = 0 sem taxa extra.
+  // Transportadoras privadas (Jadlog=3/4, Loggi=31, etc.) exigem insurance_value >= R$ 1,00 igual ao valor total dos produtos/NF.
+  const isCorreios = [1, 2, 17].includes(Number(serviceId));
+  const totalDeclaredValue = Number(
+    productsPayload.reduce((sum, p) => sum + ((Number(p.quantity) || 1) * (Number(p.unitary_value) || 1)), 0).toFixed(2)
+  );
+  const effectiveInsuranceValue = isCorreios ? 0 : Math.max(1.0, totalDeclaredValue);
+
   const optionsPayload = {
-    insurance_value: 0,
+    insurance_value: effectiveInsuranceValue,
     receipt: false,
     own_hand: false,
     reverse: false,
@@ -398,15 +413,57 @@ async function addShipmentToCart({
       timeout: 15000
     });
     const created = resp.data || {};
+    const finalServiceId = Number(created.service_id || (created.service && created.service.id) || serviceId);
+    const fallbackSvc = FALLBACK_SERVICES.find(fs => fs.id === finalServiceId);
+    const carrierName = (created.service && created.service.company && created.service.company.name)
+      || (fallbackSvc ? fallbackSvc.company : null);
+    const serviceName = (created.service && created.service.name)
+      || (fallbackSvc ? fallbackSvc.name : null);
+    const rawPrice = created.price !== undefined && created.price !== null
+      ? parseFloat(created.price)
+      : null;
+
     return {
       order_id: created.id || null,
       protocol: created.protocol || null,
-      price: created.price !== undefined ? parseFloat(created.price) : null,
-      service_id: created.service_id || serviceId,
+      price: (rawPrice !== null && !isNaN(rawPrice)) ? rawPrice : null,
+      service_id: finalServiceId,
+      carrier_name: carrierName,
+      service_name: serviceName,
+      delivery_days: created.delivery_max || created.delivery_min || null,
       status: created.status || 'pending'
     };
   } catch (err) {
     throw new Error(extractMelhorEnvioError(err));
+  }
+}
+
+async function getOrderDetails(orderId, config) {
+  try {
+    const resp = await axios.get(`${config.baseUrl}/me/orders/${encodeURIComponent(orderId)}`, {
+      headers: getHeaders(config.token, config.sender.email),
+      timeout: 12000
+    });
+    const ord = resp.data || {};
+    const rawPrice = ord.price !== undefined && ord.price !== null ? parseFloat(ord.price) : null;
+    const svcId = Number(ord.service_id || (ord.service && ord.service.id) || 0) || null;
+    const fallbackSvc = svcId ? FALLBACK_SERVICES.find(fs => fs.id === svcId) : null;
+
+    return {
+      id: ord.id || orderId,
+      protocol: ord.protocol || null,
+      status: ord.status ? String(ord.status).toLowerCase() : null,
+      tracking: ord.tracking ? String(ord.tracking).trim() : null,
+      delivered_at: ord.delivered_at || null,
+      posted_at: ord.posted_at || null,
+      price: (rawPrice !== null && !isNaN(rawPrice) && rawPrice > 0) ? rawPrice : null,
+      service_id: svcId,
+      carrier_name: (ord.service && ord.service.company && ord.service.company.name) || (fallbackSvc ? fallbackSvc.company : null),
+      service_name: (ord.service && ord.service.name) || (fallbackSvc ? fallbackSvc.name : null),
+      delivery_days: ord.delivery_max || ord.delivery_min || null
+    };
+  } catch (err) {
+    return null;
   }
 }
 
@@ -471,6 +528,7 @@ module.exports = {
   generateLabels,
   printLabels,
   trackOrders,
+  getOrderDetails,
   extractMelhorEnvioError,
   getCartDashboardUrl
 };

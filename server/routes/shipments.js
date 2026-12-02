@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('../database');
 const { calculatePackages } = require('../services/packagingEngine');
-const { quoteFreight } = require('../services/freightService');
+const { quoteFreight, calculateFinalFreightPrice } = require('../services/freightService');
 const { dispatchClientWebhook } = require('./integrations');
 const {
   getMelhorEnvioConfig,
@@ -11,7 +11,8 @@ const {
   checkoutOrders,
   generateLabels,
   printLabels,
-  trackOrders
+  trackOrders,
+  getOrderDetails
 } = require('../services/melhorEnvioService');
 
 function getShipmentSessionId(req) {
@@ -66,23 +67,30 @@ router.post('/calculate-packages', (req, res) => {
   });
 });
 
-// 2. Realizar Cotação de Frete (com margem de lucro aplicada)
+// 2. Realizar Cotação de Frete (com margem de lucro e valor fixo aplicados)
 router.post('/quote', async (req, res) => {
-  const { dest_cep, packages, markup_percent } = req.body;
+  const { dest_cep, packages, markup_percent, fixed_fee } = req.body;
 
   if (!dest_cep) {
     return res.status(400).json({ error: 'CEP de destino é obrigatório para cotar frete.' });
   }
 
-  // Buscar CEP de origem e margem das configurações se não passados
-  db.all("SELECT key, value FROM settings WHERE key IN ('origin_cep', 'default_markup_percent')", async (err, settingsRows) => {
+  // Buscar CEP de origem, margem (%) e taxa fixa (R$) das configurações se não passados
+  db.all("SELECT key, value FROM settings WHERE key IN ('origin_cep', 'default_markup_percent', 'default_fixed_fee')", async (err, settingsRows) => {
     if (err) return res.status(500).json({ error: err.message });
 
     const settingsMap = {};
     settingsRows.forEach(row => { settingsMap[row.key] = row.value; });
 
     const originCep = settingsMap.origin_cep || '80000000';
-    const effectiveMarkup = markup_percent !== undefined ? markup_percent : (parseFloat(settingsMap.default_markup_percent) || 10.0);
+    const parsedDefaultMarkup = parseFloat(settingsMap.default_markup_percent);
+    const effectiveMarkup = markup_percent !== undefined && markup_percent !== null && !isNaN(parseFloat(markup_percent))
+      ? Math.max(0, parseFloat(markup_percent))
+      : (isNaN(parsedDefaultMarkup) ? 10.0 : Math.max(0, parsedDefaultMarkup));
+    const parsedDefaultFixed = parseFloat(settingsMap.default_fixed_fee);
+    const effectiveFixedFee = fixed_fee !== undefined && fixed_fee !== null && !isNaN(parseFloat(fixed_fee))
+      ? Math.max(0, parseFloat(fixed_fee))
+      : (isNaN(parsedDefaultFixed) ? 0 : Math.max(0, parsedDefaultFixed));
 
     let packagesToQuote = packages;
 
@@ -132,7 +140,8 @@ router.post('/quote', async (req, res) => {
         originCep,
         destCep: dest_cep,
         packages: packagesToQuote,
-        markupPercent: effectiveMarkup
+        markupPercent: effectiveMarkup,
+        fixedFee: effectiveFixedFee
       });
 
       res.json({
@@ -164,6 +173,7 @@ router.post('/', (req, res) => {
     selected_service,
     quoted_freight_cost,
     markup_percent,
+    fixed_fee,
     final_freight_price,
     delivery_days,
     packages,
@@ -189,9 +199,9 @@ router.post('/', (req, res) => {
       client_id, parent_client_id, billing_client_id, billing_cnpj, billing_name,
       code, type, recipient_name, dest_cep, dest_address, dest_city, dest_state,
       dest_number, dest_complement, total_weight, total_volumes, selected_carrier,
-      selected_service, quoted_freight_cost, markup_percent, final_freight_price,
+      selected_service, quoted_freight_cost, markup_percent, fixed_fee, final_freight_price,
       delivery_days, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 
   const totalWeight = packages ? packages.reduce((acc, p) => acc + p.weight, 0) : 0;
@@ -220,7 +230,8 @@ router.post('/', (req, res) => {
         selected_carrier || '',
         selected_service || '',
         quoted_freight_cost || 0,
-        markup_percent || 10.0,
+        markup_percent !== undefined ? markup_percent : 10.0,
+        fixed_fee || 0,
         final_freight_price || 0,
         delivery_days || 0,
         'em_aberto'
@@ -250,7 +261,7 @@ router.post('/', (req, res) => {
       const runFinalization = (itemsToProcess) => {
         if (itemsToProcess && Array.isArray(itemsToProcess)) {
           const insertItemSql = `INSERT INTO shipment_items (shipment_id, product_id, quantity) VALUES (?, ?, ?)`;
-          const updateStockSql = `UPDATE products SET stock_qty = MAX(0, COALESCE(stock_qty, 0) - ?) WHERE id = ?`;
+          const updateStockSql = `UPDATE products SET stock_qty = COALESCE(stock_qty, 0) - ? WHERE id = ?`;
 
           const qtyByProduct = {};
 
@@ -544,6 +555,8 @@ router.post('/melhor-envio/cart', async (req, res) => {
 
     const useNonCommercial = non_commercial !== undefined ? Boolean(non_commercial) : config.nonCommercial;
     const effectiveServiceId = service_id || config.defaultServiceId || 'auto';
+    const parsedUnitVal = parseFloat(unitary_value);
+    const effectiveUnitVal = (!isNaN(parsedUnitVal) && parsedUnitVal >= 1) ? parsedUnitVal : (config.defaultDeclaredUnitValue || 10.0);
 
     // Buscar remessas, itens e pacotes em lote
     const placeholders = ids.map(() => '?').join(',');
@@ -608,19 +621,56 @@ router.post('/melhor-envio/cart', async (req, res) => {
             preferredServiceId: effectiveServiceId,
             nonCommercial: useNonCommercial,
             invoiceKey: invoice_key,
-            unitaryFallbackValue: unitary_value
+            unitaryFallbackValue: effectiveUnitVal
           });
 
-          await dbRunAsync(
-            `UPDATE shipments
-             SET melhor_envio_order_id = ?,
-                 melhor_envio_protocol = ?,
-                 melhor_envio_service_id = ?,
-                 melhor_envio_status = 'cart',
-                 melhor_envio_error = NULL
-             WHERE id = ?`,
-            [meRes.order_id, meRes.protocol, meRes.service_id, s.id]
-          );
+          const isAlreadyPaidByClient = String(s.payment_status || '').toLowerCase() === 'pago';
+          const realPrice = (meRes.price !== null && !isNaN(meRes.price) && meRes.price > 0) ? meRes.price : null;
+          let calcPrice = null;
+
+          if (realPrice && !isAlreadyPaidByClient) {
+            calcPrice = calculateFinalFreightPrice(realPrice, config.defaultMarkup, config.defaultFixedFee);
+            await dbRunAsync(
+              `UPDATE shipments
+               SET melhor_envio_order_id = ?,
+                   melhor_envio_protocol = ?,
+                   melhor_envio_service_id = ?,
+                   melhor_envio_status = 'cart',
+                   melhor_envio_error = NULL,
+                   selected_carrier = COALESCE(?, selected_carrier),
+                   selected_service = COALESCE(?, selected_service),
+                   delivery_days = COALESCE(?, delivery_days),
+                   quoted_freight_cost = ?,
+                   markup_percent = ?,
+                   fixed_fee = ?,
+                   final_freight_price = ?
+               WHERE id = ?`,
+              [
+                meRes.order_id,
+                meRes.protocol,
+                meRes.service_id,
+                meRes.carrier_name || null,
+                meRes.service_name || null,
+                meRes.delivery_days || null,
+                calcPrice.raw_price,
+                calcPrice.markup_percent,
+                calcPrice.fixed_fee,
+                calcPrice.final_price,
+                s.id
+              ]
+            );
+          } else {
+            await dbRunAsync(
+              `UPDATE shipments
+               SET melhor_envio_order_id = ?,
+                   melhor_envio_protocol = ?,
+                   melhor_envio_service_id = ?,
+                   melhor_envio_status = 'cart',
+                   melhor_envio_error = NULL
+               WHERE id = ?`,
+              [meRes.order_id, meRes.protocol, meRes.service_id, s.id]
+            );
+          }
 
           sent += 1;
           return {
@@ -630,6 +680,7 @@ router.post('/melhor-envio/cart', async (req, res) => {
             order_id: meRes.order_id,
             protocol: meRes.protocol,
             price: meRes.price,
+            final_freight_price: calcPrice ? calcPrice.final_price : s.final_freight_price,
             service_id: meRes.service_id
           };
         } catch (meErr) {
@@ -798,92 +849,188 @@ router.post('/melhor-envio/checkout-and-print', async (req, res) => {
   }
 });
 
-// PLANO A + B: Sincronizar Rastreios e Status Oficiais do Melhor Envio (e disparar Webhook p/ cliente)
-router.post('/melhor-envio/sync-tracking', async (req, res) => {
-  if (!req.isAdmin) {
-    return res.status(403).json({ error: 'Apenas administradores podem sincronizar rastreios.' });
-  }
+let isAutoSyncMelhorEnvioRunning = false;
 
-  const { shipment_ids } = req.body || {};
-  const ids = Array.isArray(shipment_ids)
-    ? [...new Set(shipment_ids.map(id => parseInt(id, 10)).filter(n => !isNaN(n) && n > 0))]
-    : [];
+async function syncMelhorEnvioShipments({ shipmentIds = [], isAuto = false } = {}) {
+  if (isAuto && isAutoSyncMelhorEnvioRunning) {
+    return { skipped: true, reason: 'Sincronização já em andamento.' };
+  }
+  if (isAuto) isAutoSyncMelhorEnvioRunning = true;
 
   try {
     const config = await getMelhorEnvioConfig();
     if (!config.hasToken) {
-      return res.status(400).json({ error: 'Token do Melhor Envio não configurado em Configurações.' });
+      if (isAuto) return { skipped: true, reason: 'Token não configurado.' };
+      const err = new Error('Token do Melhor Envio não configurado em Configurações.');
+      err.statusCode = 400;
+      throw err;
     }
+
+    const ids = Array.isArray(shipmentIds)
+      ? [...new Set(shipmentIds.map(id => parseInt(id, 10)).filter(n => !isNaN(n) && n > 0))]
+      : [];
 
     let shipments;
     if (ids.length > 0) {
       const placeholders = ids.map(() => '?').join(',');
       shipments = await dbAllAsync(
-        `SELECT id, code, status, tracking_code, melhor_envio_order_id, melhor_envio_status, melhor_envio_protocol
+        `SELECT id, code, status, payment_status, tracking_code,
+                quoted_freight_cost, markup_percent, fixed_fee, final_freight_price,
+                selected_carrier, selected_service, delivery_days,
+                melhor_envio_order_id, melhor_envio_status, melhor_envio_protocol
          FROM shipments
          WHERE id IN (${placeholders}) AND melhor_envio_order_id IS NOT NULL AND melhor_envio_order_id != ''`,
         ids
       );
-    } else {
+    } else if (isAuto) {
+      // No auto-sync de 30 em 30 min, foca apenas nas remessas que ainda não chegaram ao destino final
       shipments = await dbAllAsync(
-        `SELECT id, code, status, tracking_code, melhor_envio_order_id, melhor_envio_status, melhor_envio_protocol
+        `SELECT id, code, status, payment_status, tracking_code,
+                quoted_freight_cost, markup_percent, fixed_fee, final_freight_price,
+                selected_carrier, selected_service, delivery_days,
+                melhor_envio_order_id, melhor_envio_status, melhor_envio_protocol
          FROM shipments
          WHERE melhor_envio_order_id IS NOT NULL AND melhor_envio_order_id != ''
            AND status NOT IN ('entregue', 'delivered')`
       );
+    } else {
+      shipments = await dbAllAsync(
+        `SELECT id, code, status, payment_status, tracking_code,
+                quoted_freight_cost, markup_percent, fixed_fee, final_freight_price,
+                selected_carrier, selected_service, delivery_days,
+                melhor_envio_order_id, melhor_envio_status, melhor_envio_protocol
+         FROM shipments
+         WHERE melhor_envio_order_id IS NOT NULL AND melhor_envio_order_id != ''
+           AND (status NOT IN ('entregue', 'delivered') OR COALESCE(payment_status, 'em_aberto') != 'pago')`
+      );
     }
 
     if (shipments.length === 0) {
-      return res.json({
+      return {
         success: true,
         checked: 0,
         updated: 0,
+        prices_updated: 0,
         webhooks_sent: 0,
+        errors: [],
         message: 'Nenhuma remessa com etiqueta Melhor Envio vinculada para sincronizar.'
-      });
+      };
     }
 
     const orderIds = shipments.map(s => s.melhor_envio_order_id);
     const { trackingMap, errors } = await trackOrders(orderIds, config);
 
+    // Buscar detalhes oficiais (/me/orders/{id}) em lotes paralelos de 4 para obter preço real, datas e serviço escolhido
+    const detailsMap = new Map();
+    const DETAIL_CONCURRENCY = 4;
+    for (let i = 0; i < shipments.length; i += DETAIL_CONCURRENCY) {
+      const slice = shipments.slice(i, i + DETAIL_CONCURRENCY);
+      const detResults = await Promise.all(slice.map(async (s) => {
+        const det = await getOrderDetails(s.melhor_envio_order_id, config);
+        return { orderId: s.melhor_envio_order_id, det };
+      }));
+      detResults.forEach(({ orderId, det }) => {
+        if (det) detailsMap.set(orderId, det);
+      });
+    }
+
     let updated = 0;
+    let pricesUpdated = 0;
     let webhooksSent = 0;
 
     for (const s of shipments) {
       const entry = trackingMap[s.melhor_envio_order_id];
-      if (!entry || entry.error) continue;
-      const obj = entry.object || entry;
-      if (!obj || typeof obj !== 'object') continue;
+      const obj = (entry && !entry.error) ? (entry.object || entry) : null;
+      const det = detailsMap.get(s.melhor_envio_order_id) || null;
+      if (!obj && !det) continue;
 
-      const meStatus = obj.status ? String(obj.status).toLowerCase() : s.melhor_envio_status;
-      const newTracking = obj.tracking ? String(obj.tracking).trim() : (s.tracking_code || null);
-      const newProtocol = obj.protocol ? String(obj.protocol).trim() : (s.melhor_envio_protocol || null);
+      const meStatus = (obj && obj.status ? String(obj.status).toLowerCase() : null)
+        || (det && det.status)
+        || s.melhor_envio_status;
+      const isDelivered = meStatus === 'delivered' || Boolean(obj && obj.delivered_at) || Boolean(det && det.delivered_at);
+      const isPosted = meStatus === 'posted' || Boolean(obj && obj.posted_at) || Boolean(det && det.posted_at);
+
+      const newTracking = (obj && obj.tracking ? String(obj.tracking).trim() : null)
+        || (det && det.tracking)
+        || s.tracking_code
+        || null;
+      const newProtocol = (obj && obj.protocol ? String(obj.protocol).trim() : null)
+        || (det && det.protocol)
+        || s.melhor_envio_protocol
+        || null;
 
       let nextFlowStatus = s.status;
-      if (meStatus === 'delivered') {
+      if (isDelivered) {
         nextFlowStatus = 'entregue';
-      } else if (meStatus === 'posted') {
+      } else if (isPosted) {
         nextFlowStatus = 'a_caminho';
       } else if (['generated', 'released', 'paid'].includes(meStatus) && s.status === 'em_aberto') {
         nextFlowStatus = 'separacao';
       }
 
+      // Atualizar valor de cobrança com o preço REAL da etiqueta escolhida no Melhor Envio + % + Valor Fixo (se não quitado)
+      const isAlreadyPaidByClient = String(s.payment_status || '').toLowerCase() === 'pago';
+      let nextCost = s.quoted_freight_cost;
+      let nextMarkup = s.markup_percent;
+      let nextFixed = s.fixed_fee || 0;
+      let nextFinalPrice = s.final_freight_price;
+      let nextCarrier = (det && det.carrier_name) || (obj && obj.service && obj.service.company && obj.service.company.name) || s.selected_carrier;
+      let nextService = (det && det.service_name) || (obj && obj.service && obj.service.name) || s.selected_service;
+      let nextDeliveryDays = (det && det.delivery_days) || s.delivery_days;
+      let priceChanged = false;
+
+      if (!isAlreadyPaidByClient && det && det.price && det.price > 0) {
+        const calc = calculateFinalFreightPrice(det.price, config.defaultMarkup, config.defaultFixedFee);
+        const currFinal = parseFloat(s.final_freight_price) || 0;
+        const currCost = parseFloat(s.quoted_freight_cost) || 0;
+        if (Math.abs(calc.final_price - currFinal) > 0.009 || Math.abs(calc.raw_price - currCost) > 0.009) {
+          priceChanged = true;
+        }
+        nextCost = calc.raw_price;
+        nextMarkup = calc.markup_percent;
+        nextFixed = calc.fixed_fee;
+        nextFinalPrice = calc.final_price;
+      }
+
       const trackingChanged = Boolean(newTracking && newTracking !== s.tracking_code);
       const statusChanged = nextFlowStatus !== s.status;
-      const meMetaChanged = meStatus !== s.melhor_envio_status || newProtocol !== s.melhor_envio_protocol;
+      const carrierChanged = nextCarrier !== s.selected_carrier || nextService !== s.selected_service;
+      const effectiveMeStatus = isDelivered ? 'delivered' : (isPosted ? 'posted' : meStatus);
+      const meMetaChanged = effectiveMeStatus !== s.melhor_envio_status || newProtocol !== s.melhor_envio_protocol;
 
-      if (trackingChanged || statusChanged || meMetaChanged) {
+      if (trackingChanged || statusChanged || meMetaChanged || priceChanged || carrierChanged) {
         await dbRunAsync(
           `UPDATE shipments
            SET tracking_code = ?,
                status = ?,
                melhor_envio_status = ?,
                melhor_envio_protocol = ?,
+               selected_carrier = ?,
+               selected_service = ?,
+               delivery_days = ?,
+               quoted_freight_cost = ?,
+               markup_percent = ?,
+               fixed_fee = ?,
+               final_freight_price = ?,
                melhor_envio_error = NULL
            WHERE id = ?`,
-          [newTracking, nextFlowStatus, meStatus, newProtocol, s.id]
+          [
+            newTracking,
+            nextFlowStatus,
+            effectiveMeStatus,
+            newProtocol,
+            nextCarrier,
+            nextService,
+            nextDeliveryDays,
+            nextCost,
+            nextMarkup,
+            nextFixed,
+            nextFinalPrice,
+            s.id
+          ]
         );
         updated += 1;
+        if (priceChanged) pricesUpdated += 1;
 
         if ((trackingChanged || statusChanged) && typeof dispatchClientWebhook === 'function') {
           try {
@@ -894,17 +1041,34 @@ router.post('/melhor-envio/sync-tracking', async (req, res) => {
       }
     }
 
-    res.json({
+    return {
       success: true,
       checked: shipments.length,
       updated,
+      prices_updated: pricesUpdated,
       webhooks_sent: webhooksSent,
       errors,
-      message: `${shipments.length} etiqueta(s) verificada(s), ${updated} atualizada(s) e ${webhooksSent} webhook(s) enviado(s).`
-    });
+      message: `${shipments.length} etiqueta(s) verificada(s): ${updated} atualizada(s), ${pricesUpdated} valor(es) ajustado(s) pelo preço real ME e ${webhooksSent} webhook(s) enviado(s).`
+    };
+  } finally {
+    if (isAuto) isAutoSyncMelhorEnvioRunning = false;
+  }
+}
+
+// PLANO A + B: Sincronizar Rastreios e Status Oficiais do Melhor Envio (e disparar Webhook p/ cliente)
+router.post('/melhor-envio/sync-tracking', async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Apenas administradores podem sincronizar rastreios.' });
+  }
+
+  const { shipment_ids } = req.body || {};
+
+  try {
+    const result = await syncMelhorEnvioShipments({ shipmentIds: shipment_ids || [], isAuto: false });
+    res.json(result);
   } catch (err) {
     console.error('Erro em POST /api/shipments/melhor-envio/sync-tracking:', err);
-    res.status(500).json({ error: err.message || 'Erro ao sincronizar rastreios no Melhor Envio.' });
+    res.status(err.statusCode || 500).json({ error: err.message || 'Erro ao sincronizar rastreios no Melhor Envio.' });
   }
 });
 
@@ -1103,3 +1267,4 @@ router.delete('/:id', (req, res) => {
 });
 
 module.exports = router;
+module.exports.syncMelhorEnvioShipments = syncMelhorEnvioShipments;

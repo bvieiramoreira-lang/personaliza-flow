@@ -114,7 +114,7 @@ router.post('/', (req, res) => {
 
   const rawStock = req.body.stock_qty;
   const parsedStock = (rawStock !== undefined && rawStock !== null && rawStock !== '') ? parseInt(rawStock, 10) : 100;
-  const stockQty = isNaN(parsedStock) ? 100 : Math.max(0, parsedStock);
+  const stockQty = isNaN(parsedStock) ? 100 : parsedStock;
 
   const insertProduct = `
     INSERT INTO products (
@@ -213,7 +213,7 @@ router.put('/:id', (req, res) => {
     let updateParams;
 
     if (parsedStock !== null && !isNaN(parsedStock)) {
-      const stockQty = Math.max(0, parsedStock);
+      const stockQty = parsedStock;
       updateProduct = `
         UPDATE products SET
           code = ?, name = ?, order_number = ?, description = ?, image_url = ?, stock_qty = ?,

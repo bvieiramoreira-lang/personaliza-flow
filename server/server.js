@@ -125,4 +125,23 @@ app.listen(PORT, () => {
   console.log(`==================================================`);
   console.log(`🚀 PERSONALIZA FLOW rodando em http://localhost:${PORT}`);
   console.log(`==================================================`);
+
+  // Sincronização automática de rastreios, status (Postado -> A caminho / Entregue) e valores reais do Melhor Envio a cada 30 minutos
+  const AUTO_SYNC_INTERVAL_MS = 30 * 60 * 1000;
+  const runScheduledMelhorEnvioSync = async () => {
+    try {
+      if (typeof shipmentsRouter.syncMelhorEnvioShipments !== 'function') return;
+      const result = await shipmentsRouter.syncMelhorEnvioShipments({ isAuto: true });
+      if (result && !result.skipped && result.checked > 0) {
+        console.log(
+          `🔄 [AutoSync Melhor Envio] ${result.checked} verificada(s) | ${result.updated} atualizada(s) | ${result.prices_updated || 0} valor(es) ajustado(s) | ${result.webhooks_sent || 0} webhook(s)`
+        );
+      }
+    } catch (syncErr) {
+      console.warn('⚠️ [AutoSync Melhor Envio] Aviso:', syncErr.message);
+    }
+  };
+
+  setTimeout(runScheduledMelhorEnvioSync, 2 * 60 * 1000);
+  setInterval(runScheduledMelhorEnvioSync, AUTO_SYNC_INTERVAL_MS);
 });

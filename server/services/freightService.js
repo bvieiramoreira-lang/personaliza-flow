@@ -5,35 +5,56 @@
 const axios = require('axios');
 const db = require('../database');
 
+function calculateFinalFreightPrice(rawPrice, markupPercent, fixedFee) {
+  const base = Math.max(0, parseFloat(rawPrice) || 0);
+  const pct = Math.max(0, parseFloat(markupPercent) || 0);
+  const fixed = Math.max(0, parseFloat(fixedFee) || 0);
+  const markupValue = parseFloat((base * (pct / 100)).toFixed(2));
+  const finalPrice = parseFloat((base + markupValue + fixed).toFixed(2));
+  return {
+    raw_price: parseFloat(base.toFixed(2)),
+    markup_percent: pct,
+    markup_value: markupValue,
+    fixed_fee: parseFloat(fixed.toFixed(2)),
+    final_price: finalPrice
+  };
+}
+
 function getStoredMelhorEnvioConfig() {
   return new Promise((resolve) => {
     db.all(
-      `SELECT key, value FROM settings WHERE key IN ('melhor_envio_token', 'melhor_envio_env', 'origin_cep', 'default_markup_percent')`,
+      `SELECT key, value FROM settings WHERE key IN ('melhor_envio_token', 'melhor_envio_env', 'origin_cep', 'default_markup_percent', 'default_fixed_fee')`,
       [],
       (err, rows) => {
         const map = {};
         if (!err && Array.isArray(rows)) {
           rows.forEach(r => { map[r.key] = r.value; });
         }
+        const parsedMarkup = parseFloat(map.default_markup_percent ?? process.env.DEFAULT_MARKUP_PERCENT ?? 10);
+        const parsedFixed = parseFloat(map.default_fixed_fee ?? process.env.DEFAULT_FIXED_FEE ?? 0);
         resolve({
           token: (map.melhor_envio_token || process.env.MELHOR_ENVIO_TOKEN || '').trim(),
           env: (map.melhor_envio_env || process.env.MELHOR_ENVIO_ENV || 'production').trim(),
           originCep: (map.origin_cep || process.env.ORIGIN_CEP || '88133700').replace(/\D/g, ''),
-          defaultMarkup: parseFloat(map.default_markup_percent ?? process.env.DEFAULT_MARKUP_PERCENT ?? 10)
+          defaultMarkup: isNaN(parsedMarkup) ? 10 : Math.max(0, parsedMarkup),
+          defaultFixedFee: isNaN(parsedFixed) ? 0 : Math.max(0, parsedFixed)
         });
       }
     );
   });
 }
 
-async function quoteFreight({ originCep, destCep, packages, markupPercent }) {
+async function quoteFreight({ originCep, destCep, packages, markupPercent, fixedFee }) {
   const stored = await getStoredMelhorEnvioConfig();
 
   const cleanOrigin = (originCep || stored.originCep || '88133700').replace(/\D/g, '');
   const cleanDest = (destCep || '').replace(/\D/g, '');
   const effectiveMarkup = markupPercent !== undefined && markupPercent !== null && !isNaN(parseFloat(markupPercent))
-    ? parseFloat(markupPercent)
-    : (isNaN(stored.defaultMarkup) ? 10 : stored.defaultMarkup);
+    ? Math.max(0, parseFloat(markupPercent))
+    : stored.defaultMarkup;
+  const effectiveFixedFee = fixedFee !== undefined && fixedFee !== null && !isNaN(parseFloat(fixedFee))
+    ? Math.max(0, parseFloat(fixedFee))
+    : stored.defaultFixedFee;
 
   if (!cleanDest || cleanDest.length < 8) {
     throw new Error('CEP de destino inválido.');
@@ -66,25 +87,22 @@ async function quoteFreight({ originCep, destCep, packages, markupPercent }) {
     rawQuotes = generateMockQuotes({ originCep: cleanOrigin, destCep: cleanDest, packages: safePackages });
   }
 
-  // Aplicar a porcentagem configurada em Parâmetros & Frete sobre o valor da Melhor Envio
-  const markupMultiplier = 1 + (effectiveMarkup / 100);
-
+  // Fórmula: Frete Melhor Envio + (% sobre o Frete) + Valor Fixo (R$)
   const finalQuotes = rawQuotes.map(quote => {
-    const rawPrice = parseFloat(quote.price);
-    const finalPrice = parseFloat((rawPrice * markupMultiplier).toFixed(2));
-    const markupValue = parseFloat((finalPrice - rawPrice).toFixed(2));
+    const calc = calculateFinalFreightPrice(quote.price, effectiveMarkup, effectiveFixedFee);
 
     return {
       service_id: quote.service_id || null,
       carrier: quote.carrier,
       service: quote.service,
       company_logo: quote.company_logo || null,
-      raw_price: rawPrice,
-      cost_price: rawPrice,
-      base_cost: rawPrice,
-      markup_percent: effectiveMarkup,
-      markup_value: markupValue,
-      final_price: finalPrice,
+      raw_price: calc.raw_price,
+      cost_price: calc.raw_price,
+      base_cost: calc.raw_price,
+      markup_percent: calc.markup_percent,
+      markup_value: calc.markup_value,
+      fixed_fee: calc.fixed_fee,
+      final_price: calc.final_price,
       delivery_days: quote.delivery_days,
       source: quoteSource
     };
@@ -182,5 +200,6 @@ async function quoteMelhorEnvio({ originCep, destCep, packages, token, env = 'pr
 
 module.exports = {
   quoteFreight,
-  getStoredMelhorEnvioConfig
+  getStoredMelhorEnvioConfig,
+  calculateFinalFreightPrice
 };

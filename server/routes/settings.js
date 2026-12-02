@@ -26,7 +26,9 @@ router.get('/', (req, res) => {
 
     res.json({
       origin_cep: settingsMap.origin_cep || process.env.ORIGIN_CEP || '88133700',
-      default_markup_percent: settingsMap.default_markup_percent || process.env.DEFAULT_MARKUP_PERCENT || '10.0',
+      default_markup_percent: settingsMap.default_markup_percent !== undefined ? settingsMap.default_markup_percent : (process.env.DEFAULT_MARKUP_PERCENT || '10.0'),
+      default_fixed_fee: settingsMap.default_fixed_fee !== undefined ? settingsMap.default_fixed_fee : (process.env.DEFAULT_FIXED_FEE || '0'),
+      default_declared_unit_value: settingsMap.default_declared_unit_value !== undefined ? settingsMap.default_declared_unit_value : '10.00',
       freight_provider: 'melhor_envio',
       melhor_envio_env: settingsMap.melhor_envio_env || process.env.MELHOR_ENVIO_ENV || 'production',
       melhor_envio_token_masked: req.isAdmin && hasToken ? maskSecretToken(effectiveToken) : '',
@@ -56,12 +58,23 @@ router.put('/', (req, res) => {
   }
 
   const body = req.body || {};
-  const { origin_cep, default_markup_percent, melhor_envio_token, melhor_envio_env } = body;
+  const { origin_cep, default_markup_percent, default_fixed_fee, default_declared_unit_value, melhor_envio_token, melhor_envio_env } = body;
 
   const stmt = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
 
   if (origin_cep !== undefined) stmt.run('origin_cep', String(origin_cep).replace(/\D/g, ''));
-  if (default_markup_percent !== undefined) stmt.run('default_markup_percent', String(default_markup_percent));
+  if (default_markup_percent !== undefined) {
+    const parsedPct = parseFloat(String(default_markup_percent).replace(',', '.'));
+    stmt.run('default_markup_percent', isNaN(parsedPct) ? '0' : String(Math.max(0, parsedPct)));
+  }
+  if (default_fixed_fee !== undefined) {
+    const parsedFixed = parseFloat(String(default_fixed_fee).replace(',', '.'));
+    stmt.run('default_fixed_fee', isNaN(parsedFixed) ? '0' : String(Math.max(0, parsedFixed)));
+  }
+  if (default_declared_unit_value !== undefined) {
+    const parsedDeclared = parseFloat(String(default_declared_unit_value).replace(',', '.'));
+    stmt.run('default_declared_unit_value', isNaN(parsedDeclared) ? '10' : String(Math.max(1, parsedDeclared)));
+  }
   if (melhor_envio_env !== undefined) stmt.run('melhor_envio_env', String(melhor_envio_env).trim());
 
   // Campos do Remetente e Padrões de Etiqueta Melhor Envio
@@ -99,7 +112,7 @@ router.put('/', (req, res) => {
 
   // Só substitui o token se o Admin digitou um novo token completo (não vazio e não mascarado)
   if (melhor_envio_token !== undefined) {
-    const cleanTok = String(melhor_envio_token).trim();
+    const cleanTok = String(melhor_envio_token).trim().replace(/^Bearer\s+/i, '').replace(/\s+/g, '');
     if (cleanTok !== '' && !cleanTok.includes('...')) {
       stmt.run('melhor_envio_token', cleanTok);
     }
@@ -145,6 +158,7 @@ router.get('/melhor-envio/account', async (req, res) => {
         balance: bal.balance,
         services,
         default_service_id: config.defaultServiceId,
+        default_declared_unit_value: config.defaultDeclaredUnitValue,
         non_commercial: config.nonCommercial,
         sender_ready: !senderError,
         sender_warning: senderError
@@ -157,6 +171,7 @@ router.get('/melhor-envio/account', async (req, res) => {
         balance: null,
         services,
         default_service_id: config.defaultServiceId,
+        default_declared_unit_value: config.defaultDeclaredUnitValue,
         non_commercial: config.nonCommercial,
         sender_ready: !senderError,
         sender_warning: senderError,

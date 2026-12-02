@@ -607,13 +607,16 @@ router.post('/quote-freight', (req, res) => {
     return res.status(400).json({ error: 'Informe o CEP de destino para calcular o frete.' });
   }
 
-  db.all("SELECT key, value FROM settings WHERE key IN ('origin_cep', 'default_markup_percent')", (sErr, settingsRows) => {
+  db.all("SELECT key, value FROM settings WHERE key IN ('origin_cep', 'default_markup_percent', 'default_fixed_fee')", (sErr, settingsRows) => {
     if (sErr) return res.status(500).json({ error: sErr.message });
 
     const settingsMap = {};
     (settingsRows || []).forEach(r => { settingsMap[r.key] = r.value; });
     const originCep = settingsMap.origin_cep || '80000000';
-    const effectiveMarkup = parseFloat(settingsMap.default_markup_percent) || 10.0;
+    const parsedMarkup = parseFloat(settingsMap.default_markup_percent);
+    const effectiveMarkup = isNaN(parsedMarkup) ? 10.0 : Math.max(0, parsedMarkup);
+    const parsedFixed = parseFloat(settingsMap.default_fixed_fee);
+    const effectiveFixedFee = isNaN(parsedFixed) ? 0 : Math.max(0, parsedFixed);
 
     const cartSql = `
       SELECT 
@@ -660,7 +663,8 @@ router.post('/quote-freight', (req, res) => {
           originCep,
           destCep: dest_cep,
           packages: packagesToQuote,
-          markupPercent: effectiveMarkup
+          markupPercent: effectiveMarkup,
+          fixedFee: effectiveFixedFee
         });
 
         res.json({

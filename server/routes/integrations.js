@@ -682,10 +682,7 @@ router.post('/v1/orders', async (req, res) => {
         return logInboundFailure(`SKU "${sku}" não encontrado no estoque Flow do cliente ${authConfig.client_name}.`);
       }
 
-      if ((matchedProduct.stock_quantity || 0) < qty) {
-        return logInboundFailure(`Estoque insuficiente para o SKU "${sku}" (${matchedProduct.name}). Saldo atual no Flow: ${matchedProduct.stock_quantity || 0} un, solicitado: ${qty} un.`);
-      }
-
+      // Permite saldo negativo no estoque Flow (ex: -100) sem bloquear o recebimento de remessas
       resolvedItems.push({
         product: matchedProduct,
         rule: {
@@ -707,12 +704,20 @@ router.post('/v1/orders', async (req, res) => {
 
     // 2. Cotar frete automaticamente para o CEP do comprador
     const settingsRows = await new Promise((resolve) => {
-      db.all("SELECT key, value FROM settings WHERE key IN ('origin_cep', 'default_markup_percent')", (err, r) => resolve(r || []));
+      db.all(
+        "SELECT key, value FROM settings WHERE key IN ('origin_cep', 'default_markup_percent', 'default_fixed_fee', 'melhor_envio_default_service_id', 'melhor_envio_non_commercial')",
+        (err, r) => resolve(r || [])
+      );
     });
     const settingsMap = {};
     settingsRows.forEach(r => { settingsMap[r.key] = r.value; });
     const originCep = settingsMap.origin_cep || '80000000';
-    const effectiveMarkup = parseFloat(settingsMap.default_markup_percent) || 10.0;
+    const parsedMarkup = parseFloat(settingsMap.default_markup_percent);
+    const effectiveMarkup = isNaN(parsedMarkup) ? 10.0 : Math.max(0, parsedMarkup);
+    const parsedFixed = parseFloat(settingsMap.default_fixed_fee);
+    const effectiveFixedFee = isNaN(parsedFixed) ? 0 : Math.max(0, parsedFixed);
+    const defaultServiceId = (settingsMap.melhor_envio_default_service_id || 'auto').trim();
+    const useNonCommercial = settingsMap.melhor_envio_non_commercial !== '0';
 
     let selectedQuote = null;
     try {
@@ -721,14 +726,26 @@ router.post('/v1/orders', async (req, res) => {
         destCep: rawCep,
         packages: calculatedPackages,
         markupPercent: effectiveMarkup,
+        fixedFee: effectiveFixedFee,
         onlyMelhorEnvio: true
       });
       if (Array.isArray(quotes) && quotes.length > 0) {
-        const rule = body.carrier_preference || authConfig.default_freight_rule || 'cheapest';
-        if (rule === 'fastest') {
-          selectedQuote = [...quotes].sort((a, b) => (a.delivery_days || 99) - (b.delivery_days || 99))[0];
-        } else {
-          selectedQuote = [...quotes].sort((a, b) => (a.final_price || 9999) - (b.final_price || 9999))[0];
+        // Se houver um serviço padrão configurado no Melhor Envio (ex: PAC = 1), priorizá-lo
+        if (defaultServiceId && defaultServiceId !== 'auto') {
+          const byId = quotes.find(q => String(q.service_id) === String(defaultServiceId));
+          if (byId) selectedQuote = byId;
+        }
+        if (!selectedQuote) {
+          const correiosPool = useNonCommercial
+            ? quotes.filter(q => String(q.carrier || '').toLowerCase().includes('correio'))
+            : [];
+          const pool = correiosPool.length > 0 ? correiosPool : quotes;
+          const rule = body.carrier_preference || authConfig.default_freight_rule || 'cheapest';
+          if (rule === 'fastest') {
+            selectedQuote = [...pool].sort((a, b) => (a.delivery_days || 99) - (b.delivery_days || 99))[0];
+          } else {
+            selectedQuote = [...pool].sort((a, b) => (a.final_price || 9999) - (b.final_price || 9999))[0];
+          }
         }
       }
     } catch (qErr) {
@@ -738,8 +755,11 @@ router.post('/v1/orders', async (req, res) => {
     const carrierName = body.carrier_name || (selectedQuote ? selectedQuote.carrier : 'Correios');
     const serviceName = body.service_name || (selectedQuote ? selectedQuote.service : 'PAC / Padrão');
     const baseFreightCost = selectedQuote ? (selectedQuote.cost_price ?? selectedQuote.raw_price ?? 0) : 25.0;
-    const finalFreightPrice = selectedQuote ? selectedQuote.final_price : 28.0;
+    const finalFreightPrice = selectedQuote
+      ? selectedQuote.final_price
+      : parseFloat((25.0 * (1 + effectiveMarkup / 100) + effectiveFixedFee).toFixed(2));
     const deliveryDays = selectedQuote ? selectedQuote.delivery_days : 5;
+    const selectedServiceId = selectedQuote && selectedQuote.service_id ? Number(selectedQuote.service_id) : null;
 
     // 3. Gravar remessa em shipments (com código único de alta entropia e retry em caso de colisão)
     let code = generateShipmentCode();
@@ -749,9 +769,9 @@ router.post('/v1/orders', async (req, res) => {
         external_order_id, origin_channel,
         recipient_name, recipient_document, recipient_phone, recipient_email,
         dest_cep, dest_address, dest_number, dest_complement, dest_neighborhood, dest_city, dest_state,
-        selected_carrier, selected_service, quoted_freight_cost, markup_percent, final_freight_price,
+        selected_carrier, selected_service, melhor_envio_service_id, quoted_freight_cost, markup_percent, fixed_fee, final_freight_price,
         delivery_days, total_volumes, total_weight, is_manual_override, status, payment_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'api_integration', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'em_aberto', 'em_aberto')
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'api_integration', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'em_aberto', 'em_aberto')
     `;
 
     let newShipmentId = null;
@@ -781,8 +801,10 @@ router.post('/v1/orders', async (req, res) => {
               state,
               carrierName,
               serviceName,
+              selectedServiceId,
               baseFreightCost,
               effectiveMarkup,
+              effectiveFixedFee,
               finalFreightPrice,
               deliveryDays,
               totalVolumes,
@@ -819,7 +841,7 @@ router.post('/v1/orders', async (req, res) => {
         [newShipmentId, item.product.id, item.quantity]
       );
       await runDb(
-        `UPDATE products SET stock_qty = MAX(0, COALESCE(stock_qty, 0) - ?) WHERE id = ?`,
+        `UPDATE products SET stock_qty = COALESCE(stock_qty, 0) - ? WHERE id = ?`,
         [item.quantity, item.product.id]
       );
     }
