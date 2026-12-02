@@ -356,9 +356,16 @@ db.serialize(() => {
   db.run(`ALTER TABLE shipments ADD COLUMN recipient_phone TEXT`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN recipient_email TEXT`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN dest_neighborhood TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN melhor_envio_order_id TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN melhor_envio_protocol TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN melhor_envio_service_id INTEGER`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN melhor_envio_status TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN melhor_envio_label_url TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN melhor_envio_error TEXT`, () => {});
 
   // Índices não-destrutivos para carregamento em lote e idempotência de integração
   db.run(`CREATE INDEX IF NOT EXISTS idx_shipments_client_ext_order ON shipments(client_id, external_order_id)`, () => {});
+  db.run(`CREATE INDEX IF NOT EXISTS idx_shipments_me_order_id ON shipments(melhor_envio_order_id)`, () => {});
   db.run(`CREATE INDEX IF NOT EXISTS idx_shipment_items_shipment_id ON shipment_items(shipment_id)`, () => {});
   db.run(`CREATE INDEX IF NOT EXISTS idx_shipment_packages_shipment_id ON shipment_packages(shipment_id)`, () => {});
 

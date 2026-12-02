@@ -4,6 +4,15 @@ const db = require('../database');
 const { calculatePackages } = require('../services/packagingEngine');
 const { quoteFreight } = require('../services/freightService');
 const { dispatchClientWebhook } = require('./integrations');
+const {
+  getMelhorEnvioConfig,
+  validateSenderConfig,
+  addShipmentToCart,
+  checkoutOrders,
+  generateLabels,
+  printLabels,
+  trackOrders
+} = require('../services/melhorEnvioService');
 
 function getShipmentSessionId(req) {
   if (req.clientId) return `cart_client_${req.clientId}`;
@@ -426,6 +435,477 @@ router.get('/', (req, res) => {
       res.status(500).json({ error: 'Erro ao carregar detalhes das remessas.' });
     }
   });
+});
+
+// ============================================================================
+// 4B. AÇÕES EM LOTE & INTEGRAÇÃO OFICIAL MELHOR ENVIO (ADMIN ONLY)
+// ============================================================================
+
+function dbAllAsync(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
+  });
+}
+
+function dbRunAsync(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.run(sql, params, function (err) {
+      if (err) return reject(err);
+      resolve(this);
+    });
+  });
+}
+
+// Alterar status de múltiplas remessas em lote (ex: aprovar 361 remessas em 1 clique)
+router.post('/bulk-status', async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Apenas administradores podem atualizar remessas em lote.' });
+  }
+
+  const { shipment_ids, status } = req.body || {};
+  const validStatuses = ['em_aberto', 'separacao', 'em_preparacao', 'a_caminho', 'entregue'];
+  if (!validStatuses.includes(status)) {
+    return res.status(400).json({ error: 'Status inválido para atualização em lote.' });
+  }
+
+  const ids = Array.isArray(shipment_ids)
+    ? [...new Set(shipment_ids.map(id => parseInt(id, 10)).filter(n => !isNaN(n) && n > 0))]
+    : [];
+
+  if (ids.length === 0) {
+    return res.status(400).json({ error: 'Selecione ao menos uma remessa.' });
+  }
+
+  try {
+    let totalUpdated = 0;
+    const CHUNK = 400;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      const placeholders = chunk.map(() => '?').join(',');
+      const r = await dbRunAsync(
+        `UPDATE shipments SET status = ? WHERE id IN (${placeholders})`,
+        [status, ...chunk]
+      );
+      totalUpdated += r.changes || 0;
+    }
+
+    // Disparar webhooks em segundo plano para clientes com webhook configurado (sem travar a resposta)
+    if (typeof dispatchClientWebhook === 'function') {
+      setImmediate(async () => {
+        for (const sid of ids) {
+          try {
+            await dispatchClientWebhook(sid, 'shipment.status_updated');
+          } catch (_) {}
+        }
+      });
+    }
+
+    res.json({
+      success: true,
+      updated: totalUpdated,
+      status,
+      message: `${totalUpdated} remessa(s) atualizada(s) com sucesso!`
+    });
+  } catch (err) {
+    console.error('Erro em POST /api/shipments/bulk-status:', err);
+    res.status(500).json({ error: 'Erro ao atualizar status em lote.' });
+  }
+});
+
+// PLANO A: Enviar remessas selecionadas para o Carrinho do Melhor Envio (/api/v2/me/cart)
+router.post('/melhor-envio/cart', async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Apenas administradores podem enviar remessas ao Melhor Envio.' });
+  }
+
+  const {
+    shipment_ids,
+    service_id = 'auto',
+    non_commercial,
+    invoice_key = '',
+    unitary_value = 10.0,
+    force_resend = false
+  } = req.body || {};
+
+  const ids = Array.isArray(shipment_ids)
+    ? [...new Set(shipment_ids.map(id => parseInt(id, 10)).filter(n => !isNaN(n) && n > 0))]
+    : [];
+
+  if (ids.length === 0) {
+    return res.status(400).json({ error: 'Selecione ao menos uma remessa para enviar ao Carrinho Melhor Envio.' });
+  }
+
+  try {
+    const config = await getMelhorEnvioConfig();
+    const senderValidationError = validateSenderConfig(config);
+    if (senderValidationError) {
+      return res.status(400).json({ error: senderValidationError });
+    }
+
+    const useNonCommercial = non_commercial !== undefined ? Boolean(non_commercial) : config.nonCommercial;
+    const effectiveServiceId = service_id || config.defaultServiceId || 'auto';
+
+    // Buscar remessas, itens e pacotes em lote
+    const placeholders = ids.map(() => '?').join(',');
+    const shipments = await dbAllAsync(
+      `SELECT s.*, c.cnpj_cpf AS client_cnpj_cpf, c.phone AS client_phone, c.email AS client_email
+       FROM shipments s
+       LEFT JOIN clients c ON s.client_id = c.id
+       WHERE s.id IN (${placeholders})`,
+      ids
+    );
+
+    const allItems = await dbAllAsync(
+      `SELECT si.*, p.code AS product_code, p.name AS product_name
+       FROM shipment_items si
+       LEFT JOIN products p ON si.product_id = p.id
+       WHERE si.shipment_id IN (${placeholders})`,
+      ids
+    );
+    const allPackages = await dbAllAsync(
+      `SELECT * FROM shipment_packages WHERE shipment_id IN (${placeholders}) ORDER BY volume_number ASC`,
+      ids
+    );
+
+    const itemsByShip = new Map();
+    allItems.forEach(it => {
+      if (!itemsByShip.has(it.shipment_id)) itemsByShip.set(it.shipment_id, []);
+      itemsByShip.get(it.shipment_id).push(it);
+    });
+    const pkgsByShip = new Map();
+    allPackages.forEach(pk => {
+      if (!pkgsByShip.has(pk.shipment_id)) pkgsByShip.set(pk.shipment_id, []);
+      pkgsByShip.get(pk.shipment_id).push(pk);
+    });
+
+    const results = [];
+    let sent = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    // Processar com concorrência controlada (3 por vez) para rapidez sem sobrecarregar o Melhor Envio
+    const CONCURRENCY = 3;
+    for (let i = 0; i < shipments.length; i += CONCURRENCY) {
+      const slice = shipments.slice(i, i + CONCURRENCY);
+      const sliceRes = await Promise.all(slice.map(async (s) => {
+        if (s.melhor_envio_order_id && !force_resend && s.melhor_envio_status !== 'canceled') {
+          skipped += 1;
+          return {
+            id: s.id,
+            code: s.code,
+            status: 'skipped',
+            order_id: s.melhor_envio_order_id,
+            message: 'Já enviada anteriormente ao Melhor Envio.'
+          };
+        }
+
+        try {
+          const meRes = await addShipmentToCart({
+            shipment: s,
+            items: itemsByShip.get(s.id) || [],
+            packages: pkgsByShip.get(s.id) || [],
+            config,
+            preferredServiceId: effectiveServiceId,
+            nonCommercial: useNonCommercial,
+            invoiceKey: invoice_key,
+            unitaryFallbackValue: unitary_value
+          });
+
+          await dbRunAsync(
+            `UPDATE shipments
+             SET melhor_envio_order_id = ?,
+                 melhor_envio_protocol = ?,
+                 melhor_envio_service_id = ?,
+                 melhor_envio_status = 'cart',
+                 melhor_envio_error = NULL
+             WHERE id = ?`,
+            [meRes.order_id, meRes.protocol, meRes.service_id, s.id]
+          );
+
+          sent += 1;
+          return {
+            id: s.id,
+            code: s.code,
+            status: 'sent',
+            order_id: meRes.order_id,
+            protocol: meRes.protocol,
+            price: meRes.price,
+            service_id: meRes.service_id
+          };
+        } catch (meErr) {
+          const errMsg = meErr.message || 'Falha ao enviar para o carrinho Melhor Envio.';
+          await dbRunAsync(
+            `UPDATE shipments SET melhor_envio_error = ? WHERE id = ?`,
+            [errMsg.slice(0, 500), s.id]
+          );
+          failed += 1;
+          return {
+            id: s.id,
+            code: s.code,
+            status: 'error',
+            error: errMsg
+          };
+        }
+      }));
+      results.push(...sliceRes);
+    }
+
+    res.json({
+      success: true,
+      cart_url: config.cartDashboardUrl,
+      total: shipments.length,
+      sent,
+      skipped,
+      failed,
+      results
+    });
+  } catch (err) {
+    console.error('Erro em POST /api/shipments/melhor-envio/cart:', err);
+    res.status(500).json({ error: err.message || 'Erro ao enviar remessas ao Melhor Envio.' });
+  }
+});
+
+// PLANO B: Pagar (Checkout com saldo ME), Gerar Etiquetas e Obter Link Oficial de Impressão PDF
+router.post('/melhor-envio/checkout-and-print', async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Apenas administradores podem gerar etiquetas oficiais.' });
+  }
+
+  const { shipment_ids, mode = 'checkout_and_print' } = req.body || {};
+  const ids = Array.isArray(shipment_ids)
+    ? [...new Set(shipment_ids.map(id => parseInt(id, 10)).filter(n => !isNaN(n) && n > 0))]
+    : [];
+
+  if (ids.length === 0) {
+    return res.status(400).json({ error: 'Selecione ao menos uma remessa.' });
+  }
+
+  try {
+    const config = await getMelhorEnvioConfig();
+    if (!config.hasToken) {
+      return res.status(400).json({ error: 'Token do Melhor Envio não configurado em Configurações.' });
+    }
+
+    const placeholders = ids.map(() => '?').join(',');
+    const shipments = await dbAllAsync(
+      `SELECT id, code, status, melhor_envio_order_id, melhor_envio_status, tracking_code
+       FROM shipments
+       WHERE id IN (${placeholders}) AND melhor_envio_order_id IS NOT NULL AND melhor_envio_order_id != ''`,
+      ids
+    );
+
+    if (shipments.length === 0) {
+      return res.status(400).json({
+        error: 'Nenhuma das remessas selecionadas foi enviada ao Carrinho do Melhor Envio ainda. Clique primeiro em "Enviar p/ Carrinho Melhor Envio".'
+      });
+    }
+
+    const allOrderIds = shipments.map(s => s.melhor_envio_order_id);
+    const errors = [];
+    let paidCount = 0;
+    let generatedCount = 0;
+
+    if (mode !== 'print_only') {
+      // 1. Checkout apenas das que ainda não foram pagas/geradas
+      const ordersToPay = shipments
+        .filter(s => !s.melhor_envio_status || ['cart', 'pending'].includes(s.melhor_envio_status))
+        .map(s => s.melhor_envio_order_id);
+
+      if (ordersToPay.length > 0) {
+        const checkoutChunks = await checkoutOrders(ordersToPay, config);
+        for (const c of checkoutChunks) {
+          if (c.ok) {
+            paidCount += c.orders.length;
+            const ph = c.orders.map(() => '?').join(',');
+            await dbRunAsync(
+              `UPDATE shipments SET melhor_envio_status = 'paid', melhor_envio_error = NULL WHERE melhor_envio_order_id IN (${ph})`,
+              c.orders
+            );
+          } else {
+            errors.push(`Checkout: ${c.error}`);
+          }
+        }
+      }
+
+      // 2. Gerar etiquetas oficiais
+      const genChunks = await generateLabels(allOrderIds, config);
+      for (const c of genChunks) {
+        if (c.ok) {
+          generatedCount += c.orders.length;
+          const ph = c.orders.map(() => '?').join(',');
+          await dbRunAsync(
+            `UPDATE shipments
+             SET melhor_envio_status = 'generated',
+                 status = CASE WHEN status = 'em_aberto' THEN 'separacao' ELSE status END,
+                 melhor_envio_error = NULL
+             WHERE melhor_envio_order_id IN (${ph})`,
+            c.orders
+          );
+        } else {
+          errors.push(`Geração: ${c.error}`);
+        }
+      }
+    }
+
+    // 3. Obter URLs oficiais de impressão (PDF público)
+    const printChunks = await printLabels(allOrderIds, 'public', config);
+    const printUrls = [];
+    for (const c of printChunks) {
+      if (c.ok && c.data && c.data.url) {
+        printUrls.push(c.data.url);
+        const ph = c.orders.map(() => '?').join(',');
+        await dbRunAsync(
+          `UPDATE shipments SET melhor_envio_label_url = ? WHERE melhor_envio_order_id IN (${ph})`,
+          [c.data.url, ...c.orders]
+        );
+      } else if (!c.ok) {
+        errors.push(`Impressão: ${c.error}`);
+      }
+    }
+
+    // 4. Tentar capturar rastreio imediato caso a transportadora já tenha emitido
+    let trackingUpdated = 0;
+    try {
+      const { trackingMap } = await trackOrders(allOrderIds, config);
+      for (const s of shipments) {
+        const entry = trackingMap[s.melhor_envio_order_id];
+        const obj = entry && (entry.object || entry);
+        const newTrack = obj && obj.tracking ? String(obj.tracking).trim() : null;
+        const newProtocol = obj && obj.protocol ? String(obj.protocol).trim() : null;
+        if (newTrack && newTrack !== s.tracking_code) {
+          await dbRunAsync(
+            `UPDATE shipments SET tracking_code = ?, melhor_envio_protocol = COALESCE(?, melhor_envio_protocol) WHERE id = ?`,
+            [newTrack, newProtocol, s.id]
+          );
+          trackingUpdated += 1;
+        }
+      }
+    } catch (_) {}
+
+    res.json({
+      success: printUrls.length > 0 || errors.length === 0,
+      eligible_count: shipments.length,
+      paid_count: paidCount,
+      generated_count: generatedCount,
+      tracking_updated: trackingUpdated,
+      print_urls: printUrls,
+      cart_url: config.cartDashboardUrl,
+      errors
+    });
+  } catch (err) {
+    console.error('Erro em POST /api/shipments/melhor-envio/checkout-and-print:', err);
+    res.status(500).json({ error: err.message || 'Erro ao gerar/imprimir etiquetas no Melhor Envio.' });
+  }
+});
+
+// PLANO A + B: Sincronizar Rastreios e Status Oficiais do Melhor Envio (e disparar Webhook p/ cliente)
+router.post('/melhor-envio/sync-tracking', async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Apenas administradores podem sincronizar rastreios.' });
+  }
+
+  const { shipment_ids } = req.body || {};
+  const ids = Array.isArray(shipment_ids)
+    ? [...new Set(shipment_ids.map(id => parseInt(id, 10)).filter(n => !isNaN(n) && n > 0))]
+    : [];
+
+  try {
+    const config = await getMelhorEnvioConfig();
+    if (!config.hasToken) {
+      return res.status(400).json({ error: 'Token do Melhor Envio não configurado em Configurações.' });
+    }
+
+    let shipments;
+    if (ids.length > 0) {
+      const placeholders = ids.map(() => '?').join(',');
+      shipments = await dbAllAsync(
+        `SELECT id, code, status, tracking_code, melhor_envio_order_id, melhor_envio_status, melhor_envio_protocol
+         FROM shipments
+         WHERE id IN (${placeholders}) AND melhor_envio_order_id IS NOT NULL AND melhor_envio_order_id != ''`,
+        ids
+      );
+    } else {
+      shipments = await dbAllAsync(
+        `SELECT id, code, status, tracking_code, melhor_envio_order_id, melhor_envio_status, melhor_envio_protocol
+         FROM shipments
+         WHERE melhor_envio_order_id IS NOT NULL AND melhor_envio_order_id != ''
+           AND status NOT IN ('entregue', 'delivered')`
+      );
+    }
+
+    if (shipments.length === 0) {
+      return res.json({
+        success: true,
+        checked: 0,
+        updated: 0,
+        webhooks_sent: 0,
+        message: 'Nenhuma remessa com etiqueta Melhor Envio vinculada para sincronizar.'
+      });
+    }
+
+    const orderIds = shipments.map(s => s.melhor_envio_order_id);
+    const { trackingMap, errors } = await trackOrders(orderIds, config);
+
+    let updated = 0;
+    let webhooksSent = 0;
+
+    for (const s of shipments) {
+      const entry = trackingMap[s.melhor_envio_order_id];
+      if (!entry || entry.error) continue;
+      const obj = entry.object || entry;
+      if (!obj || typeof obj !== 'object') continue;
+
+      const meStatus = obj.status ? String(obj.status).toLowerCase() : s.melhor_envio_status;
+      const newTracking = obj.tracking ? String(obj.tracking).trim() : (s.tracking_code || null);
+      const newProtocol = obj.protocol ? String(obj.protocol).trim() : (s.melhor_envio_protocol || null);
+
+      let nextFlowStatus = s.status;
+      if (meStatus === 'delivered') {
+        nextFlowStatus = 'entregue';
+      } else if (meStatus === 'posted') {
+        nextFlowStatus = 'a_caminho';
+      } else if (['generated', 'released', 'paid'].includes(meStatus) && s.status === 'em_aberto') {
+        nextFlowStatus = 'separacao';
+      }
+
+      const trackingChanged = Boolean(newTracking && newTracking !== s.tracking_code);
+      const statusChanged = nextFlowStatus !== s.status;
+      const meMetaChanged = meStatus !== s.melhor_envio_status || newProtocol !== s.melhor_envio_protocol;
+
+      if (trackingChanged || statusChanged || meMetaChanged) {
+        await dbRunAsync(
+          `UPDATE shipments
+           SET tracking_code = ?,
+               status = ?,
+               melhor_envio_status = ?,
+               melhor_envio_protocol = ?,
+               melhor_envio_error = NULL
+           WHERE id = ?`,
+          [newTracking, nextFlowStatus, meStatus, newProtocol, s.id]
+        );
+        updated += 1;
+
+        if ((trackingChanged || statusChanged) && typeof dispatchClientWebhook === 'function') {
+          try {
+            const wh = await dispatchClientWebhook(s.id, 'shipment.status_updated');
+            if (wh && wh.sent) webhooksSent += 1;
+          } catch (_) {}
+        }
+      }
+    }
+
+    res.json({
+      success: true,
+      checked: shipments.length,
+      updated,
+      webhooks_sent: webhooksSent,
+      errors,
+      message: `${shipments.length} etiqueta(s) verificada(s), ${updated} atualizada(s) e ${webhooksSent} webhook(s) enviado(s).`
+    });
+  } catch (err) {
+    console.error('Erro em POST /api/shipments/melhor-envio/sync-tracking:', err);
+    res.status(500).json({ error: err.message || 'Erro ao sincronizar rastreios no Melhor Envio.' });
+  }
 });
 
 // 5. Obter detalhes da solicitação de envio (incluindo pacotes e itens)

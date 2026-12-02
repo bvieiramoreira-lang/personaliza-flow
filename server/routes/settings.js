@@ -2,6 +2,12 @@ const express = require('express');
 const router = express.Router();
 const db = require('../database');
 const { quoteFreight } = require('../services/freightService');
+const {
+  getMelhorEnvioConfig,
+  validateSenderConfig,
+  getBalance,
+  listServices
+} = require('../services/melhorEnvioService');
 
 function maskSecretToken(token) {
   if (!token || token.length < 20) return '';
@@ -24,24 +30,72 @@ router.get('/', (req, res) => {
       freight_provider: 'melhor_envio',
       melhor_envio_env: settingsMap.melhor_envio_env || process.env.MELHOR_ENVIO_ENV || 'production',
       melhor_envio_token_masked: req.isAdmin && hasToken ? maskSecretToken(effectiveToken) : '',
-      has_melhor_envio_token: hasToken
+      has_melhor_envio_token: hasToken,
+      melhor_envio_default_service_id: settingsMap.melhor_envio_default_service_id || 'auto',
+      melhor_envio_non_commercial: settingsMap.melhor_envio_non_commercial === undefined ? '1' : settingsMap.melhor_envio_non_commercial,
+      sender_name: settingsMap.sender_name || '',
+      sender_company_document: settingsMap.sender_company_document || '',
+      sender_document: settingsMap.sender_document || '',
+      sender_state_register: settingsMap.sender_state_register || '',
+      sender_phone: settingsMap.sender_phone || '',
+      sender_email: settingsMap.sender_email || '',
+      sender_address: settingsMap.sender_address || '',
+      sender_number: settingsMap.sender_number || '',
+      sender_complement: settingsMap.sender_complement || '',
+      sender_district: settingsMap.sender_district || '',
+      sender_city: settingsMap.sender_city || '',
+      sender_state: settingsMap.sender_state || ''
     });
   });
 });
 
-// Atualizar configurações globais e credenciais Melhor Envio (Somente Admin)
+// Atualizar configurações globais, dados do remetente e credenciais Melhor Envio (Somente Admin)
 router.put('/', (req, res) => {
   if (!req.isAdmin) {
     return res.status(403).json({ error: 'Acesso restrito ao administrador.' });
   }
 
-  const { origin_cep, default_markup_percent, melhor_envio_token, melhor_envio_env } = req.body || {};
+  const body = req.body || {};
+  const { origin_cep, default_markup_percent, melhor_envio_token, melhor_envio_env } = body;
 
   const stmt = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
 
   if (origin_cep !== undefined) stmt.run('origin_cep', String(origin_cep).replace(/\D/g, ''));
   if (default_markup_percent !== undefined) stmt.run('default_markup_percent', String(default_markup_percent));
   if (melhor_envio_env !== undefined) stmt.run('melhor_envio_env', String(melhor_envio_env).trim());
+
+  // Campos do Remetente e Padrões de Etiqueta Melhor Envio
+  const textFields = [
+    'sender_name',
+    'sender_state_register',
+    'sender_email',
+    'sender_address',
+    'sender_number',
+    'sender_complement',
+    'sender_district',
+    'sender_city',
+    'melhor_envio_default_service_id'
+  ];
+  textFields.forEach(k => {
+    if (body[k] !== undefined) stmt.run(k, String(body[k]).trim());
+  });
+
+  if (body.sender_company_document !== undefined) {
+    stmt.run('sender_company_document', String(body.sender_company_document).replace(/\D/g, ''));
+  }
+  if (body.sender_document !== undefined) {
+    stmt.run('sender_document', String(body.sender_document).replace(/\D/g, ''));
+  }
+  if (body.sender_phone !== undefined) {
+    stmt.run('sender_phone', String(body.sender_phone).replace(/\D/g, ''));
+  }
+  if (body.sender_state !== undefined) {
+    stmt.run('sender_state', String(body.sender_state).trim().toUpperCase().slice(0, 2));
+  }
+  if (body.melhor_envio_non_commercial !== undefined) {
+    const val = (body.melhor_envio_non_commercial === false || body.melhor_envio_non_commercial === '0' || body.melhor_envio_non_commercial === 0) ? '0' : '1';
+    stmt.run('melhor_envio_non_commercial', val);
+  }
 
   // Só substitui o token se o Admin digitou um novo token completo (não vazio e não mascarado)
   if (melhor_envio_token !== undefined) {
@@ -54,8 +108,64 @@ router.put('/', (req, res) => {
 
   stmt.finalize((err) => {
     if (err) return res.status(500).json({ error: 'Erro ao salvar configurações.' });
-    res.json({ message: 'Configurações do Melhor Envio e margem atualizadas com sucesso!' });
+    res.json({ message: 'Configurações do Melhor Envio e remetente atualizadas com sucesso!' });
   });
+});
+
+// Verificar conexão, saldo da carteira e serviços disponíveis no Melhor Envio (Somente Admin)
+router.get('/melhor-envio/account', async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Acesso restrito ao administrador.' });
+  }
+
+  try {
+    const config = await getMelhorEnvioConfig();
+    const senderError = validateSenderConfig(config);
+    const services = await listServices(config);
+
+    if (!config.hasToken) {
+      return res.json({
+        connected: false,
+        env: config.env,
+        cart_url: config.cartDashboardUrl,
+        balance: null,
+        services,
+        sender_ready: !senderError,
+        sender_warning: senderError,
+        error: 'Token do Melhor Envio não configurado.'
+      });
+    }
+
+    try {
+      const bal = await getBalance(config);
+      return res.json({
+        connected: true,
+        env: config.env,
+        cart_url: config.cartDashboardUrl,
+        balance: bal.balance,
+        services,
+        default_service_id: config.defaultServiceId,
+        non_commercial: config.nonCommercial,
+        sender_ready: !senderError,
+        sender_warning: senderError
+      });
+    } catch (balErr) {
+      return res.json({
+        connected: false,
+        env: config.env,
+        cart_url: config.cartDashboardUrl,
+        balance: null,
+        services,
+        default_service_id: config.defaultServiceId,
+        non_commercial: config.nonCommercial,
+        sender_ready: !senderError,
+        sender_warning: senderError,
+        error: balErr.message
+      });
+    }
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Erro ao consultar conta Melhor Envio.' });
+  }
 });
 
 // Testar cotação em tempo real no Melhor Envio (Somente Admin)

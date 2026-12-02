@@ -75,6 +75,7 @@ async function quoteFreight({ originCep, destCep, packages, markupPercent }) {
     const markupValue = parseFloat((finalPrice - rawPrice).toFixed(2));
 
     return {
+      service_id: quote.service_id || null,
       carrier: quote.carrier,
       service: quote.service,
       company_logo: quote.company_logo || null,
@@ -170,6 +171,7 @@ async function quoteMelhorEnvio({ originCep, destCep, packages, token, env = 'pr
   return list
     .filter(item => !item.error && item.price)
     .map(item => ({
+      service_id: item.id || null,
       carrier: item.company ? item.company.name : item.name,
       service: item.name,
       company_logo: item.company ? item.company.picture : null,

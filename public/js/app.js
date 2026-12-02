@@ -1712,11 +1712,12 @@ function filterShipments() {
 
   const clientFilter = document.getElementById('filter-shipment-client')?.value || 'all';
   const statusFilter = document.getElementById('filter-shipment-status')?.value || 'all';
+  const meFilter = document.getElementById('filter-shipment-me')?.value || 'all';
   const searchFilter = (document.getElementById('filter-shipment-search')?.value || '').trim().toLowerCase();
   const countBadge = document.getElementById('shipments-count-badge');
   const btnClear = document.getElementById('btn-clear-shipment-filters');
 
-  const isFilterActive = clientFilter !== 'all' || statusFilter !== 'all' || searchFilter !== '';
+  const isFilterActive = clientFilter !== 'all' || statusFilter !== 'all' || meFilter !== 'all' || searchFilter !== '';
 
   if (btnClear) {
     btnClear.style.display = isFilterActive ? 'inline-block' : 'none';
@@ -1744,6 +1745,16 @@ function filterShipments() {
       if (statusFilter === 'preparacao' && !isSeparacao) return false;
       if (statusFilter === 'a_caminho' && !isACaminho) return false;
       if (statusFilter === 'entregue' && !isEntregue) return false;
+    }
+
+    // 2B. Filtro por Status Melhor Envio
+    if (meFilter !== 'all') {
+      const hasMeOrder = Boolean(s.melhor_envio_order_id);
+      const meStatus = String(s.melhor_envio_status || '').toLowerCase();
+      if (meFilter === 'not_sent' && hasMeOrder) return false;
+      if (meFilter === 'in_cart' && !(hasMeOrder && ['cart', 'pending', ''].includes(meStatus))) return false;
+      if (meFilter === 'generated' && !(hasMeOrder && ['paid', 'released', 'generated', 'posted', 'delivered'].includes(meStatus))) return false;
+      if (meFilter === 'error' && !s.melhor_envio_error) return false;
     }
 
     // 3. Filtro por Termo de Busca
@@ -1785,10 +1796,12 @@ function filterShipments() {
 function clearShipmentFilters() {
   const clientSelect = document.getElementById('filter-shipment-client');
   const statusSelect = document.getElementById('filter-shipment-status');
+  const meSelect = document.getElementById('filter-shipment-me');
   const searchInput = document.getElementById('filter-shipment-search');
 
   if (clientSelect) clientSelect.value = 'all';
   if (statusSelect) statusSelect.value = 'all';
+  if (meSelect) meSelect.value = 'all';
   if (searchInput) searchInput.value = '';
 
   filterShipments();
@@ -1886,11 +1899,29 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
            ${isEntregue ? 'Entregue' : (isACaminho ? 'A caminho' : 'Em preparação')}
          </span>`;
 
+    const isSelected = window.selectedShipmentIds && window.selectedShipmentIds.has(Number(s.id));
+    const meStatus = String(s.melhor_envio_status || '').toLowerCase();
+    let meBadgeHTML = '';
+    if (s.melhor_envio_order_id) {
+      if (['generated', 'released', 'paid'].includes(meStatus)) {
+        meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #15803d; background: #ecfdf5; border: 1px solid #86efac; padding: 0.2rem 0.58rem; border-radius: 6px;">Etiqueta Oficial ME</span>`;
+      } else if (meStatus === 'posted') {
+        meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #1d4ed8; background: #eff6ff; border: 1px solid #93c5fd; padding: 0.2rem 0.58rem; border-radius: 6px;">Postado ME</span>`;
+      } else if (meStatus === 'delivered') {
+        meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #15803d; background: #dcfce7; border: 1px solid #86efac; padding: 0.2rem 0.58rem; border-radius: 6px;">Entregue ME</span>`;
+      } else {
+        meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #b45309; background: #fffbeb; border: 1px solid #fcd34d; padding: 0.2rem 0.58rem; border-radius: 6px;">No Carrinho ME</span>`;
+      }
+    } else if (s.melhor_envio_error) {
+      meBadgeHTML = `<span title="${escapeHtml(s.melhor_envio_error)}" style="font-size: 0.74rem; font-weight: 700; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 0.2rem 0.58rem; border-radius: 6px; cursor: help;">Erro ME (passe o mouse)</span>`;
+    }
+
     return `
-      <div class="shipment-card" style="${isEmAberto ? 'border-left: 5px solid #f59e0b;' : ''}">
-        <!-- Top Bar: Status & Badge do Cliente à Esquerda | Código & Transportadora à Direita -->
+      <div class="shipment-card" style="${isEmAberto ? 'border-left: 5px solid #f59e0b;' : ''}${isSelected ? ' box-shadow: 0 0 0 2px #7c3aed;' : ''}">
+        <!-- Top Bar: Checkbox + Status & Badge do Cliente à Esquerda | Código & Transportadora à Direita -->
         <div class="shipment-card-top-bar">
           <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+            <input type="checkbox" class="shipment-select-checkbox admin-only ${currentRole === 'admin' ? '' : 'hidden'}" data-shipment-id="${s.id}" ${isSelected ? 'checked' : ''} onchange="toggleShipmentSelection(${s.id}, this.checked)" style="width: 17px; height: 17px; cursor: pointer; accent-color: #59338f;" title="Selecionar remessa para ação em lote">
             ${statusBadgeTopHTML}
 
             <!-- Identificação do Cliente (Sem ícones, neutro) -->
@@ -1902,6 +1933,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
               Integração API${s.external_order_id ? ' • Pedido #' + escapeHtml(s.external_order_id) : ''}
             </span>
             ` : ''}
+            ${currentRole === 'admin' ? meBadgeHTML : ''}
           </div>
 
           <div style="display: flex; align-items: center; gap: 0.6rem; text-align: right; flex-wrap: wrap;">
@@ -1932,6 +1964,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
               <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap; align-items: center;">
                 <button class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #cbd5e1; color: #334155;" onclick="openShipmentDetailModal(${s.id})">Ver Mais / Detalhes</button>
                 ${s.nf_url ? `<a href="${escapeHtml(s.nf_url)}" download target="_blank" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">Baixar NF</a>` : ''}
+                ${(currentRole === 'admin' && s.melhor_envio_label_url) ? `<a href="${escapeHtml(s.melhor_envio_label_url)}" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">Etiqueta Oficial ME (PDF)</a>` : ''}
                 <button class="btn btn-secondary admin-only ${currentRole === 'admin' ? '' : 'hidden'}" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid ${isEmAberto ? '#f59e0b' : '#cbd5e1'}; color: ${isEmAberto ? '#b45309' : '#334155'}; font-weight: ${isEmAberto ? '800' : '600'};" onclick="openUpdateStatusModal(${s.id}, '${s.status}', '${s.tracking_code || ''}')">
                   ${isEmAberto ? 'Aprovar / Alterar Status (Admin)' : 'Atualizar Status (Admin)'}
                 </button>
@@ -1995,7 +2028,536 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
   ` : '';
 
   container.innerHTML = cardsHtml + loadMoreHtml;
+  if (typeof updateShipmentsBulkToolbar === 'function') {
+    updateShipmentsBulkToolbar();
+  }
 }
+
+/* --------------------------------------------------------------------------
+   AÇÕES EM LOTE & INTEGRAÇÃO OFICIAL MELHOR ENVIO (PLANO A + PLANO B)
+   -------------------------------------------------------------------------- */
+window.selectedShipmentIds = window.selectedShipmentIds || new Set();
+let meBatchCancelRequested = false;
+let meBatchIsRunning = false;
+
+function getVisibleShipmentIds() {
+  const visible = (lastFilteredShipments || []).slice(0, shipmentsVisibleCount);
+  return visible.map(d => Number(d.shipment && d.shipment.id)).filter(n => !isNaN(n) && n > 0);
+}
+
+function updateShipmentsBulkToolbar() {
+  const countEl = document.getElementById('shipments-selected-count');
+  const clearBtn = document.getElementById('btn-clear-shipment-selection');
+  const selectAllFilteredBtn = document.getElementById('btn-select-all-filtered');
+  const chkVisible = document.getElementById('chk-select-all-visible');
+
+  const selectedCount = window.selectedShipmentIds.size;
+  if (countEl) {
+    countEl.textContent = `${selectedCount} ${selectedCount === 1 ? 'selecionada' : 'selecionadas'}`;
+  }
+  if (clearBtn) {
+    clearBtn.style.display = selectedCount > 0 ? 'inline-block' : 'none';
+  }
+  if (selectAllFilteredBtn) {
+    const filteredTotal = Array.isArray(lastFilteredShipments) ? lastFilteredShipments.length : 0;
+    selectAllFilteredBtn.textContent = filteredTotal > 0
+      ? `Selecionar todas filtradas (${filteredTotal})`
+      : 'Selecionar todas filtradas';
+  }
+  if (chkVisible) {
+    const visIds = getVisibleShipmentIds();
+    chkVisible.checked = visIds.length > 0 && visIds.every(id => window.selectedShipmentIds.has(id));
+  }
+}
+
+function toggleShipmentSelection(shipmentId, checked) {
+  const id = Number(shipmentId);
+  if (checked) window.selectedShipmentIds.add(id);
+  else window.selectedShipmentIds.delete(id);
+
+  // Atualizar borda visual do card sem precisar re-renderizar toda a lista
+  const cb = document.querySelector(`.shipment-select-checkbox[data-shipment-id="${id}"]`);
+  const card = cb ? cb.closest('.shipment-card') : null;
+  if (card) {
+    card.style.boxShadow = checked ? '0 0 0 2px #7c3aed' : '';
+  }
+  updateShipmentsBulkToolbar();
+}
+
+function toggleSelectAllVisibleShipments(checked) {
+  const visIds = getVisibleShipmentIds();
+  visIds.forEach(id => {
+    if (checked) window.selectedShipmentIds.add(id);
+    else window.selectedShipmentIds.delete(id);
+  });
+  document.querySelectorAll('.shipment-select-checkbox').forEach(cb => {
+    const id = Number(cb.getAttribute('data-shipment-id'));
+    const isSel = window.selectedShipmentIds.has(id);
+    cb.checked = isSel;
+    const card = cb.closest('.shipment-card');
+    if (card) card.style.boxShadow = isSel ? '0 0 0 2px #7c3aed' : '';
+  });
+  updateShipmentsBulkToolbar();
+}
+
+function selectAllFilteredShipments() {
+  (lastFilteredShipments || []).forEach(d => {
+    if (d && d.shipment && d.shipment.id) {
+      window.selectedShipmentIds.add(Number(d.shipment.id));
+    }
+  });
+  document.querySelectorAll('.shipment-select-checkbox').forEach(cb => {
+    const id = Number(cb.getAttribute('data-shipment-id'));
+    const isSel = window.selectedShipmentIds.has(id);
+    cb.checked = isSel;
+    const card = cb.closest('.shipment-card');
+    if (card) card.style.boxShadow = isSel ? '0 0 0 2px #7c3aed' : '';
+  });
+  updateShipmentsBulkToolbar();
+  showToast(`${window.selectedShipmentIds.size} remessa(s) selecionada(s) para ação em lote!`, 'info');
+}
+
+function clearShipmentSelection() {
+  window.selectedShipmentIds.clear();
+  document.querySelectorAll('.shipment-select-checkbox').forEach(cb => {
+    cb.checked = false;
+    const card = cb.closest('.shipment-card');
+    if (card) card.style.boxShadow = '';
+  });
+  updateShipmentsBulkToolbar();
+}
+
+window.toggleShipmentSelection = toggleShipmentSelection;
+window.toggleSelectAllVisibleShipments = toggleSelectAllVisibleShipments;
+window.selectAllFilteredShipments = selectAllFilteredShipments;
+window.clearShipmentSelection = clearShipmentSelection;
+window.updateShipmentsBulkToolbar = updateShipmentsBulkToolbar;
+
+// --- Modal Alterar Status em Lote ---
+function openBulkStatusModal() {
+  if (currentRole !== 'admin') return showToast('Acesso restrito ao administrador.', 'warning');
+  const ids = Array.from(window.selectedShipmentIds);
+  if (ids.length === 0) {
+    return showToast('Selecione ao menos uma remessa usando as caixas de seleção.', 'warning');
+  }
+  const summaryEl = document.getElementById('bulk-status-summary');
+  if (summaryEl) {
+    summaryEl.innerHTML = `Você selecionou <strong>${ids.length} ${ids.length === 1 ? 'remessa' : 'remessas'}</strong> para atualização simultânea.`;
+  }
+  openModal('modal-bulk-status');
+}
+
+async function confirmBulkStatusUpdate() {
+  const ids = Array.from(window.selectedShipmentIds);
+  const status = document.getElementById('bulk-status-select')?.value;
+  const btn = document.getElementById('btn-confirm-bulk-status');
+  if (!ids.length || !status) return;
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Atualizando...'; }
+  try {
+    const res = await fetch('/api/shipments/bulk-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shipment_ids: ids, status })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao atualizar status em lote.');
+
+    showToast(data.message || 'Status atualizado em lote!', 'success');
+    closeModal('modal-bulk-status');
+    clearShipmentSelection();
+    await loadShipments();
+    if (typeof refreshSystemNotifications === 'function') refreshSystemNotifications();
+  } catch (err) {
+    showToast(err.message || 'Erro ao atualizar status em lote.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Aplicar em Lote'; }
+  }
+}
+window.openBulkStatusModal = openBulkStatusModal;
+window.confirmBulkStatusUpdate = confirmBulkStatusUpdate;
+
+// --- Modal Melhor Envio em Lote (Plano A + Plano B) ---
+function toggleMeBatchInvoiceInput() {
+  const nonComm = document.getElementById('me-batch-non-commercial')?.checked;
+  const wrap = document.getElementById('me-batch-invoice-wrap');
+  if (wrap) wrap.style.display = nonComm ? 'none' : 'block';
+}
+window.toggleMeBatchInvoiceInput = toggleMeBatchInvoiceInput;
+
+function closeMelhorEnvioBatchModal() {
+  if (meBatchIsRunning) {
+    meBatchCancelRequested = true;
+  }
+  closeModal('modal-melhor-envio-batch');
+}
+window.closeMelhorEnvioBatchModal = closeMelhorEnvioBatchModal;
+
+function cancelMelhorEnvioBatch() {
+  meBatchCancelRequested = true;
+  showToast('Interrompendo após concluir o bloco atual...', 'info');
+}
+window.cancelMelhorEnvioBatch = cancelMelhorEnvioBatch;
+
+function refreshMeBatchSelectionCounts() {
+  const ids = Array.from(window.selectedShipmentIds);
+  const byId = new Map((window.allDetailedShipments || []).map(d => [Number(d.shipment.id), d.shipment]));
+  let linked = 0;
+  let pending = 0;
+  ids.forEach(id => {
+    const s = byId.get(id);
+    if (s && s.melhor_envio_order_id && s.melhor_envio_status !== 'canceled') linked += 1;
+    else pending += 1;
+  });
+
+  const elTot = document.getElementById('me-batch-count-total');
+  const elPen = document.getElementById('me-batch-count-pending');
+  const elLnk = document.getElementById('me-batch-count-linked');
+  if (elTot) elTot.textContent = String(ids.length);
+  if (elPen) elPen.textContent = String(pending);
+  if (elLnk) elLnk.textContent = String(linked);
+}
+
+async function openMelhorEnvioBatchModal(focusMode = 'cart') {
+  if (currentRole !== 'admin') return showToast('Acesso restrito ao administrador.', 'warning');
+  const ids = Array.from(window.selectedShipmentIds);
+  if (ids.length === 0) {
+    return showToast('Selecione ao menos uma remessa primeiro (ou clique em "Selecionar todas filtradas").', 'warning');
+  }
+
+  const titleEl = document.getElementById('me-batch-modal-title');
+  if (titleEl) {
+    titleEl.textContent = focusMode === 'checkout'
+      ? 'Pagar (Saldo ME) & Imprimir Etiquetas Oficiais'
+      : 'Enviar Remessas em Lote — Carrinho Melhor Envio';
+  }
+
+  const progressBox = document.getElementById('me-batch-progress-box');
+  const resultBox = document.getElementById('me-batch-result-box');
+  if (progressBox) progressBox.style.display = 'none';
+  if (resultBox) { resultBox.style.display = 'none'; resultBox.innerHTML = ''; }
+
+  refreshMeBatchSelectionCounts();
+  openModal('modal-melhor-envio-batch');
+
+  const banner = document.getElementById('me-batch-account-banner');
+  if (banner) {
+    banner.style.background = '#f8fafc';
+    banner.style.borderColor = '#e2e8f0';
+    banner.innerHTML = 'Consultando conexão, saldo e serviços no Melhor Envio...';
+  }
+
+  try {
+    const res = await fetch('/api/settings/melhor-envio/account');
+    const acc = await res.json();
+
+    const cartLink = document.getElementById('link-me-open-cart');
+    if (cartLink && acc.cart_url) cartLink.href = acc.cart_url;
+
+    // Popular select de serviços dinamicamente com o retorno oficial da conta
+    const svcSelect = document.getElementById('me-batch-service-select');
+    if (svcSelect && Array.isArray(acc.services) && acc.services.length > 0) {
+      const currentDefault = acc.default_service_id || 'auto';
+      svcSelect.innerHTML = `<option value="auto">Automático (Mais barato disponível)</option>` +
+        acc.services.map(s => `<option value="${s.id}">${escapeHtml(s.company ? s.company + ' — ' : '')}${escapeHtml(s.name)} (ID ${s.id})</option>`).join('');
+      svcSelect.value = currentDefault;
+    }
+
+    const nonCommChk = document.getElementById('me-batch-non-commercial');
+    if (nonCommChk && acc.non_commercial !== undefined) {
+      nonCommChk.checked = Boolean(acc.non_commercial);
+      toggleMeBatchInvoiceInput();
+    }
+
+    if (banner) {
+      const envLabel = acc.env === 'sandbox' ? 'Sandbox' : 'Produção';
+      if (acc.connected) {
+        const balFmt = (Number(acc.balance) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        let html = `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+          <span style="color:#15803d; font-weight:800;">● Melhor Envio Conectado (${envLabel})</span>
+          <span style="color:#0f172a; font-weight:700;">Saldo na Carteira ME: <strong style="color:#15803d;">${balFmt}</strong></span>
+        </div>`;
+        if (!acc.sender_ready && acc.sender_warning) {
+          html += `<div style="margin-top:0.45rem; color:#b45309; font-weight:600;">⚠ ${escapeHtml(acc.sender_warning)} <a href="#" onclick="closeMelhorEnvioBatchModal(); switchTab('settings'); return false;" style="color:#59338f; text-decoration:underline; font-weight:800;">Ir para Configurações</a></div>`;
+        }
+        banner.style.background = acc.sender_ready ? '#ecfdf5' : '#fffbeb';
+        banner.style.borderColor = acc.sender_ready ? '#86efac' : '#fcd34d';
+        banner.innerHTML = html;
+      } else {
+        banner.style.background = '#fef2f2';
+        banner.style.borderColor = '#fecaca';
+        banner.innerHTML = `<div style="color:#b91c1c; font-weight:700;">✕ ${escapeHtml(acc.error || 'Token do Melhor Envio inválido ou desconectado.')}</div>
+          <div style="margin-top:0.3rem; font-size:0.76rem; color:#7f1d1d;">Atualize o Bearer Token e os Dados do Remetente em <a href="#" onclick="closeMelhorEnvioBatchModal(); switchTab('settings'); return false;" style="color:#b91c1c; text-decoration:underline; font-weight:800;">Configurações → Melhor Envio</a>.</div>`;
+      }
+    }
+  } catch (err) {
+    if (banner) {
+      banner.style.background = '#fef2f2';
+      banner.style.borderColor = '#fecaca';
+      banner.innerHTML = `<span style="color:#b91c1c; font-weight:700;">Erro ao consultar conta Melhor Envio: ${escapeHtml(err.message)}</span>`;
+    }
+  }
+}
+window.openMelhorEnvioBatchModal = openMelhorEnvioBatchModal;
+
+function setMeBatchButtonsDisabled(disabled) {
+  ['btn-me-send-cart', 'btn-me-checkout-print', 'btn-me-print-only'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.disabled = disabled;
+  });
+  const cancelBtn = document.getElementById('btn-me-cancel-batch');
+  if (cancelBtn) cancelBtn.style.display = disabled ? 'inline-block' : 'none';
+}
+
+async function runMelhorEnvioSendToCart() {
+  const ids = Array.from(window.selectedShipmentIds);
+  if (ids.length === 0) return showToast('Nenhuma remessa selecionada.', 'warning');
+
+  const serviceId = document.getElementById('me-batch-service-select')?.value || 'auto';
+  const nonCommercial = document.getElementById('me-batch-non-commercial')?.checked !== false;
+  const invoiceKey = (document.getElementById('me-batch-invoice-key')?.value || '').replace(/\D/g, '');
+  const unitaryValue = parseFloat(document.getElementById('me-batch-unit-value')?.value) || 10.0;
+  const forceResend = Boolean(document.getElementById('me-batch-force-resend')?.checked);
+
+  if (!nonCommercial && invoiceKey.length !== 44) {
+    return showToast('Informe uma Chave NF-e válida de 44 dígitos ou marque "Declaração de Conteúdo".', 'warning');
+  }
+
+  meBatchIsRunning = true;
+  meBatchCancelRequested = false;
+  setMeBatchButtonsDisabled(true);
+
+  const progressBox = document.getElementById('me-batch-progress-box');
+  const progressBar = document.getElementById('me-batch-progress-bar');
+  const progressText = document.getElementById('me-batch-progress-text');
+  const progressPct = document.getElementById('me-batch-progress-pct');
+  const progressStats = document.getElementById('me-batch-progress-stats');
+  const resultBox = document.getElementById('me-batch-result-box');
+
+  if (progressBox) progressBox.style.display = 'block';
+  if (resultBox) { resultBox.style.display = 'none'; resultBox.innerHTML = ''; }
+
+  const CHUNK_SIZE = 15;
+  let processed = 0;
+  let totalSent = 0;
+  let totalSkipped = 0;
+  let totalFailed = 0;
+  const failedItems = [];
+  let cartUrl = 'https://melhorenvio.com.br/carrinho';
+  let fatalError = null;
+
+  try {
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      if (meBatchCancelRequested) break;
+      const chunk = ids.slice(i, i + CHUNK_SIZE);
+
+      if (progressText) {
+        progressText.textContent = `Enviando bloco ${Math.floor(i / CHUNK_SIZE) + 1} de ${Math.ceil(ids.length / CHUNK_SIZE)} (${processed}/${ids.length})...`;
+      }
+
+      const res = await fetch('/api/shipments/melhor-envio/cart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          shipment_ids: chunk,
+          service_id: serviceId,
+          non_commercial: nonCommercial,
+          invoice_key: invoiceKey,
+          unitary_value: unitaryValue,
+          force_resend: forceResend
+        })
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        fatalError = data.error || `Erro HTTP ${res.status} ao enviar ao carrinho Melhor Envio.`;
+        break;
+      }
+
+      if (data.cart_url) cartUrl = data.cart_url;
+      totalSent += Number(data.sent || 0);
+      totalSkipped += Number(data.skipped || 0);
+      totalFailed += Number(data.failed || 0);
+      processed += chunk.length;
+
+      if (Array.isArray(data.results)) {
+        data.results.filter(r => r.status === 'error').forEach(r => failedItems.push(r));
+      }
+
+      const pct = Math.min(100, Math.round((processed / ids.length) * 100));
+      if (progressBar) progressBar.style.width = `${pct}%`;
+      if (progressPct) progressPct.textContent = `${pct}%`;
+      if (progressStats) {
+        progressStats.innerHTML = `Enviadas ao carrinho: <strong style="color:#15803d;">${totalSent}</strong> &nbsp;|&nbsp; Já estavam no ME: <strong>${totalSkipped}</strong> &nbsp;|&nbsp; Falhas: <strong style="color:#dc2626;">${totalFailed}</strong>`;
+      }
+    }
+
+    await loadShipments();
+    refreshMeBatchSelectionCounts();
+
+    if (progressText) {
+      progressText.textContent = fatalError
+        ? 'Envio interrompido por erro de configuração'
+        : (meBatchCancelRequested ? 'Envio interrompido pelo usuário' : 'Envio ao Carrinho Melhor Envio concluído!');
+    }
+
+    if (resultBox) {
+      resultBox.style.display = 'block';
+      if (fatalError) {
+        resultBox.innerHTML = `<div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:0.75rem; color:#b91c1c; font-size:0.82rem; font-weight:600;">${escapeHtml(fatalError)}</div>`;
+      } else {
+        const errorsListHtml = failedItems.length > 0 ? `
+          <details style="margin-top:0.6rem;">
+            <summary style="cursor:pointer; font-weight:700; color:#b91c1c; font-size:0.78rem;">Ver detalhes das ${failedItems.length} falha(s)</summary>
+            <div style="max-height:140px; overflow-y:auto; margin-top:0.4rem; background:#fff; border:1px solid #fecaca; border-radius:6px; padding:0.5rem; font-size:0.75rem;">
+              ${failedItems.slice(0, 50).map(f => `<div style="margin-bottom:0.25rem;"><strong>${escapeHtml(f.code || '#' + f.id)}:</strong> ${escapeHtml(f.error)}</div>`).join('')}
+            </div>
+          </details>
+        ` : '';
+
+        resultBox.innerHTML = `
+          <div style="background:#ecfdf5; border:1px solid #86efac; border-radius:8px; padding:0.85rem; font-size:0.82rem;">
+            <div style="font-weight:800; color:#15803d; margin-bottom:0.35rem;">
+              ✓ Lote processado: ${totalSent} adicionada(s) ao Carrinho ME, ${totalSkipped} já vinculada(s), ${totalFailed} falha(s).
+            </div>
+            <div style="color:#334155; font-size:0.78rem; margin-bottom:0.6rem;">
+              <strong>Plano A:</strong> abra o carrinho no site do Melhor Envio para pagar via Pix/Carteira e baixar o PDF único.<br>
+              <strong>Plano B:</strong> se já tiver saldo no Melhor Envio, clique no botão verde <strong>"2. Pagar (Saldo ME) & Gerar PDF"</strong> abaixo.
+            </div>
+            <a href="${escapeHtml(cartUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="text-decoration:none; font-weight:700;">
+              Abrir Carrinho no Melhor Envio agora ↗
+            </a>
+            ${errorsListHtml}
+          </div>
+        `;
+      }
+    }
+  } catch (err) {
+    showToast('Erro durante envio em lote: ' + err.message, 'error');
+  } finally {
+    meBatchIsRunning = false;
+    setMeBatchButtonsDisabled(false);
+  }
+}
+window.runMelhorEnvioSendToCart = runMelhorEnvioSendToCart;
+
+async function runMelhorEnvioCheckoutAndPrint(mode = 'checkout_and_print') {
+  const ids = Array.from(window.selectedShipmentIds);
+  if (ids.length === 0) return showToast('Nenhuma remessa selecionada.', 'warning');
+
+  if (mode === 'checkout_and_print') {
+    const ok = confirm(`Deseja pagar usando o SALDO da sua carteira Melhor Envio e gerar as etiquetas oficiais para as remessas selecionadas já enviadas ao carrinho?`);
+    if (!ok) return;
+  }
+
+  meBatchIsRunning = true;
+  setMeBatchButtonsDisabled(true);
+
+  const progressBox = document.getElementById('me-batch-progress-box');
+  const progressBar = document.getElementById('me-batch-progress-bar');
+  const progressText = document.getElementById('me-batch-progress-text');
+  const progressPct = document.getElementById('me-batch-progress-pct');
+  const progressStats = document.getElementById('me-batch-progress-stats');
+  const resultBox = document.getElementById('me-batch-result-box');
+
+  if (progressBox) progressBox.style.display = 'block';
+  if (progressBar) progressBar.style.width = '45%';
+  if (progressPct) progressPct.textContent = '...';
+  if (progressText) {
+    progressText.textContent = mode === 'print_only'
+      ? 'Gerando link oficial de impressão PDF no Melhor Envio...'
+      : 'Realizando Checkout (Saldo ME), gerando etiquetas e montando PDF oficial...';
+  }
+  if (progressStats) progressStats.textContent = 'Aguarde, isso pode levar alguns segundos dependendo do tamanho do lote.';
+
+  try {
+    const res = await fetch('/api/shipments/melhor-envio/checkout-and-print', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shipment_ids: ids, mode })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Erro ao processar checkout/impressão no Melhor Envio.');
+
+    if (progressBar) progressBar.style.width = '100%';
+    if (progressPct) progressPct.textContent = '100%';
+    if (progressText) progressText.textContent = 'Processamento oficial concluído!';
+    if (progressStats) {
+      progressStats.innerHTML = `Elegíveis: <strong>${data.eligible_count || 0}</strong> | Pagas agora: <strong>${data.paid_count || 0}</strong> | Geradas: <strong>${data.generated_count || 0}</strong> | Rastreios capturados: <strong>${data.tracking_updated || 0}</strong>`;
+    }
+
+    await loadShipments();
+    refreshMeBatchSelectionCounts();
+
+    const urls = Array.isArray(data.print_urls) ? data.print_urls : [];
+    const errs = Array.isArray(data.errors) ? data.errors : [];
+
+    if (resultBox) {
+      resultBox.style.display = 'block';
+      const pdfButtons = urls.map((u, idx) => `
+        <a href="${escapeHtml(u)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="background:#16a34a; border-color:#15803d; text-decoration:none; font-weight:700; margin-right:0.5rem; margin-top:0.35rem;">
+          Abrir PDF Oficial de Etiquetas${urls.length > 1 ? ' (Lote ' + (idx + 1) + ')' : ''} ↗
+        </a>
+      `).join('');
+
+      const errHtml = errs.length > 0
+        ? `<div style="margin-top:0.6rem; background:#fef2f2; border:1px solid #fecaca; border-radius:6px; padding:0.6rem; color:#b91c1c; font-size:0.78rem;">${errs.map(e => `<div>• ${escapeHtml(e)}</div>`).join('')}</div>`
+        : '';
+
+      resultBox.innerHTML = `
+        <div style="background:${urls.length > 0 ? '#ecfdf5' : '#fffbeb'}; border:1px solid ${urls.length > 0 ? '#86efac' : '#fcd34d'}; border-radius:8px; padding:0.85rem; font-size:0.82rem;">
+          <div style="font-weight:800; color:${urls.length > 0 ? '#15803d' : '#b45309'}; margin-bottom:0.35rem;">
+            ${urls.length > 0 ? '✓ Etiquetas oficiais prontas para impressão!' : '⚠ Nenhum PDF retornado (verifique o saldo ou avisos abaixo).'}
+          </div>
+          <div>${pdfButtons}</div>
+          ${errHtml}
+        </div>
+      `;
+    }
+
+    if (urls.length === 1) {
+      window.open(urls[0], '_blank', 'noopener');
+    }
+  } catch (err) {
+    if (progressBar) progressBar.style.width = '0%';
+    if (resultBox) {
+      resultBox.style.display = 'block';
+      resultBox.innerHTML = `<div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:0.75rem; color:#b91c1c; font-size:0.82rem; font-weight:600;">${escapeHtml(err.message)}</div>`;
+    }
+    showToast(err.message, 'error');
+  } finally {
+    meBatchIsRunning = false;
+    setMeBatchButtonsDisabled(false);
+  }
+}
+window.runMelhorEnvioCheckoutAndPrint = runMelhorEnvioCheckoutAndPrint;
+
+async function syncMelhorEnvioTrackings() {
+  if (currentRole !== 'admin') return showToast('Acesso restrito ao administrador.', 'warning');
+  const btn = document.getElementById('btn-sync-me-tracking');
+  const selectedIds = Array.from(window.selectedShipmentIds);
+  const origText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Sincronizando...'; }
+
+  try {
+    const res = await fetch('/api/shipments/melhor-envio/sync-tracking', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shipment_ids: selectedIds })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Erro ao sincronizar rastreios.');
+
+    showToast(data.message || 'Rastreios sincronizados!', 'success');
+    await loadShipments();
+    if (typeof refreshSystemNotifications === 'function') refreshSystemNotifications();
+  } catch (err) {
+    showToast(err.message || 'Erro ao sincronizar rastreios.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origText || 'Sincronizar Rastreios (ME)'; }
+  }
+}
+window.syncMelhorEnvioTrackings = syncMelhorEnvioTrackings;
 
 /* --------------------------------------------------------------------------
    MODAIS DE DETALHE E ATUALIZAÇÃO DE STATUS DA REMESSA
@@ -2445,10 +3007,84 @@ async function loadSettings() {
         statusBadge.style.color = '#dc2626';
       }
     }
+
+    // Preencher Dados do Remetente (para Etiquetas Oficiais Melhor Envio)
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+    setVal('input-sender-name', settings.sender_name);
+    setVal('input-sender-cnpj', settings.sender_company_document);
+    setVal('input-sender-cpf', settings.sender_document);
+    setVal('input-sender-ie', settings.sender_state_register);
+    setVal('input-sender-phone', settings.sender_phone);
+    setVal('input-sender-email', settings.sender_email);
+    setVal('input-sender-address', settings.sender_address);
+    setVal('input-sender-number', settings.sender_number);
+    setVal('input-sender-complement', settings.sender_complement);
+    setVal('input-sender-district', settings.sender_district);
+    setVal('input-sender-city', settings.sender_city);
+    setVal('input-sender-state', settings.sender_state);
+    setVal('input-me-default-service', settings.melhor_envio_default_service_id || 'auto');
+
+    const nonCommEl = document.getElementById('input-me-non-commercial');
+    if (nonCommEl) nonCommEl.checked = settings.melhor_envio_non_commercial !== '0';
+
+    const senderReadyBadge = document.getElementById('badge-sender-ready');
+    if (senderReadyBadge) {
+      const isReady = Boolean(
+        settings.sender_name &&
+        (settings.sender_company_document || settings.sender_document) &&
+        settings.sender_phone &&
+        settings.sender_email &&
+        settings.sender_address &&
+        settings.sender_number &&
+        settings.sender_district &&
+        settings.sender_city &&
+        settings.sender_state &&
+        settings.origin_cep
+      );
+      senderReadyBadge.textContent = isReady ? '✓ Remetente Pronto p/ Etiquetas' : '⚠ Complete os campos obrigatórios (*)';
+      senderReadyBadge.style.background = isReady ? '#ecfdf5' : '#fffbeb';
+      senderReadyBadge.style.color = isReady ? '#15803d' : '#b45309';
+    }
   } catch (err) {
     console.error('Erro ao carregar configurações:', err);
   }
 }
+
+async function checkMelhorEnvioAccount() {
+  const box = document.getElementById('me-account-check-result');
+  if (!box) return;
+  box.style.display = 'block';
+  box.style.background = '#f8fafc';
+  box.style.borderColor = '#e2e8f0';
+  box.style.color = '#475569';
+  box.innerHTML = 'Testando token e consultando saldo da carteira Melhor Envio...';
+
+  try {
+    const res = await fetch('/api/settings/melhor-envio/account');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao verificar conta.');
+
+    if (data.connected) {
+      const bal = (Number(data.balance) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+      box.style.background = '#ecfdf5';
+      box.style.borderColor = '#86efac';
+      box.style.color = '#15803d';
+      box.innerHTML = `<strong>✓ Token válido (${data.env === 'sandbox' ? 'Sandbox' : 'Produção'})!</strong> Saldo disponível na carteira Melhor Envio: <strong>${bal}</strong>.` +
+        (data.sender_warning ? `<div style="margin-top:0.35rem; color:#b45309;">⚠ ${escapeHtml(data.sender_warning)}</div>` : '');
+    } else {
+      box.style.background = '#fef2f2';
+      box.style.borderColor = '#fecaca';
+      box.style.color = '#b91c1c';
+      box.innerHTML = `<strong>✕ Falha na autenticação:</strong> ${escapeHtml(data.error || 'Token inválido ou expirado.')}`;
+    }
+  } catch (err) {
+    box.style.background = '#fef2f2';
+    box.style.borderColor = '#fecaca';
+    box.style.color = '#b91c1c';
+    box.innerHTML = `<strong>✕ Erro:</strong> ${escapeHtml(err.message)}`;
+  }
+}
+window.checkMelhorEnvioAccount = checkMelhorEnvioAccount;
 
 async function testMelhorEnvioQuote() {
   const cep = document.getElementById('input-me-test-cep')?.value || '';
@@ -2747,6 +3383,44 @@ function initFormEvents() {
       await loadSettings();
     } catch (err) {
       alert('Erro ao salvar configurações: ' + err.message);
+    }
+  });
+
+  // Form Dados do Remetente (Etiquetas Oficiais Melhor Envio)
+  document.getElementById('form-sender-settings')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const getVal = (id) => (document.getElementById(id)?.value || '').trim();
+    const payload = {
+      origin_cep: getVal('input-origin-cep'),
+      sender_name: getVal('input-sender-name'),
+      sender_company_document: getVal('input-sender-cnpj'),
+      sender_document: getVal('input-sender-cpf'),
+      sender_state_register: getVal('input-sender-ie'),
+      sender_phone: getVal('input-sender-phone'),
+      sender_email: getVal('input-sender-email'),
+      sender_address: getVal('input-sender-address'),
+      sender_number: getVal('input-sender-number'),
+      sender_complement: getVal('input-sender-complement'),
+      sender_district: getVal('input-sender-district'),
+      sender_city: getVal('input-sender-city'),
+      sender_state: getVal('input-sender-state').toUpperCase(),
+      melhor_envio_default_service_id: getVal('input-me-default-service') || 'auto',
+      melhor_envio_non_commercial: document.getElementById('input-me-non-commercial')?.checked ? '1' : '0'
+    };
+
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao salvar dados do remetente.');
+      if (typeof showToast === 'function') showToast('Dados do remetente salvos com sucesso!', 'success');
+      await loadSettings();
+    } catch (err) {
+      if (typeof showToast === 'function') showToast('Erro ao salvar remetente: ' + err.message, 'error');
+      else alert('Erro ao salvar remetente: ' + err.message);
     }
   });
 
