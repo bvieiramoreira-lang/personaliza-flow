@@ -12,7 +12,8 @@ const {
   generateLabels,
   printLabels,
   trackOrders,
-  getOrderDetails
+  getOrderDetails,
+  cancelOrderInMelhorEnvio
 } = require('../services/melhorEnvioService');
 
 function getShipmentSessionId(req) {
@@ -467,6 +468,43 @@ function dbRunAsync(sql, params = []) {
   });
 }
 
+function dbGetAsync(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row || null)));
+  });
+}
+
+// Estorna os itens de uma remessa de volta ao estoque (com trava atômica para nunca estornar duas vezes)
+async function restoreShipmentStockIfNeeded(shipmentId) {
+  const claim = await dbRunAsync(
+    `UPDATE shipments SET stock_restored = 1 WHERE id = ? AND COALESCE(stock_restored, 0) = 0`,
+    [shipmentId]
+  );
+  if (!claim || claim.changes === 0) {
+    return { restored: false, total_units: 0, items_count: 0 };
+  }
+
+  const items = await dbAllAsync(
+    `SELECT product_id, quantity FROM shipment_items WHERE shipment_id = ?`,
+    [shipmentId]
+  );
+
+  let totalUnits = 0;
+  for (const item of items) {
+    const qty = parseInt(item.quantity, 10) || 0;
+    const prodId = parseInt(item.product_id, 10);
+    if (prodId && !isNaN(prodId) && qty > 0) {
+      await dbRunAsync(
+        `UPDATE products SET stock_qty = COALESCE(stock_qty, 0) + ? WHERE id = ?`,
+        [qty, prodId]
+      );
+      totalUnits += qty;
+    }
+  }
+
+  return { restored: true, total_units: totalUnits, items_count: items.length };
+}
+
 // Alterar status de múltiplas remessas em lote (ex: aprovar 361 remessas em 1 clique)
 router.post('/bulk-status', async (req, res) => {
   if (!req.isAdmin) {
@@ -474,7 +512,7 @@ router.post('/bulk-status', async (req, res) => {
   }
 
   const { shipment_ids, status } = req.body || {};
-  const validStatuses = ['em_aberto', 'separacao', 'em_preparacao', 'a_caminho', 'entregue'];
+  const validStatuses = ['em_aberto', 'separacao', 'em_preparacao', 'a_caminho', 'entregue', 'devolvido', 'cancelado'];
   if (!validStatuses.includes(status)) {
     return res.status(400).json({ error: 'Status inválido para atualização em lote.' });
   }
@@ -489,15 +527,27 @@ router.post('/bulk-status', async (req, res) => {
 
   try {
     let totalUpdated = 0;
+    let totalStockRestoredUnits = 0;
     const CHUNK = 400;
     for (let i = 0; i < ids.length; i += CHUNK) {
       const chunk = ids.slice(i, i + CHUNK);
       const placeholders = chunk.map(() => '?').join(',');
-      const r = await dbRunAsync(
-        `UPDATE shipments SET status = ? WHERE id IN (${placeholders})`,
-        [status, ...chunk]
-      );
+      const sql = status === 'cancelado'
+        ? `UPDATE shipments SET status = ?, canceled_at = COALESCE(canceled_at, CURRENT_TIMESTAMP), cancel_reason = COALESCE(NULLIF(cancel_reason, ''), 'Cancelado em lote pelo administrador') WHERE id IN (${placeholders}) AND status NOT IN ('entregue', 'delivered')`
+        : `UPDATE shipments SET status = ? WHERE id IN (${placeholders})`;
+      const r = await dbRunAsync(sql, [status, ...chunk]);
       totalUpdated += r.changes || 0;
+    }
+
+    // Se alterou para cancelado em lote, devolve automaticamente os itens ao estoque (1x por remessa)
+    if (status === 'cancelado') {
+      for (const sid of ids) {
+        const sRow = await dbGetAsync(`SELECT status FROM shipments WHERE id = ?`, [sid]);
+        if (sRow && sRow.status === 'cancelado') {
+          const restored = await restoreShipmentStockIfNeeded(sid);
+          totalStockRestoredUnits += restored.total_units || 0;
+        }
+      }
     }
 
     // Disparar webhooks em segundo plano para clientes com webhook configurado (sem travar a resposta)
@@ -514,8 +564,11 @@ router.post('/bulk-status', async (req, res) => {
     res.json({
       success: true,
       updated: totalUpdated,
+      stock_restored_units: totalStockRestoredUnits,
       status,
-      message: `${totalUpdated} remessa(s) atualizada(s) com sucesso!`
+      message: status === 'cancelado'
+        ? `${totalUpdated} remessa(s) cancelada(s)${totalStockRestoredUnits > 0 ? ` e ${totalStockRestoredUnits} un devolvida(s) ao estoque` : ''}!`
+        : `${totalUpdated} remessa(s) atualizada(s) com sucesso!`
     });
   } catch (err) {
     console.error('Erro em POST /api/shipments/bulk-status:', err);
@@ -883,7 +936,7 @@ async function syncMelhorEnvioShipments({ shipmentIds = [], isAuto = false } = {
         ids
       );
     } else if (isAuto) {
-      // No auto-sync de 30 em 30 min, foca apenas nas remessas que ainda não chegaram ao destino final
+      // No auto-sync de 30 em 30 min, foca apenas nas remessas que ainda não finalizaram (entregue/cancelado)
       shipments = await dbAllAsync(
         `SELECT id, code, status, payment_status, tracking_code,
                 quoted_freight_cost, markup_percent, fixed_fee, final_freight_price,
@@ -891,7 +944,7 @@ async function syncMelhorEnvioShipments({ shipmentIds = [], isAuto = false } = {
                 melhor_envio_order_id, melhor_envio_status, melhor_envio_protocol
          FROM shipments
          WHERE melhor_envio_order_id IS NOT NULL AND melhor_envio_order_id != ''
-           AND status NOT IN ('entregue', 'delivered')`
+           AND status NOT IN ('entregue', 'delivered', 'cancelado')`
       );
     } else {
       shipments = await dbAllAsync(
@@ -901,6 +954,7 @@ async function syncMelhorEnvioShipments({ shipmentIds = [], isAuto = false } = {
                 melhor_envio_order_id, melhor_envio_status, melhor_envio_protocol
          FROM shipments
          WHERE melhor_envio_order_id IS NOT NULL AND melhor_envio_order_id != ''
+           AND status != 'cancelado'
            AND (status NOT IN ('entregue', 'delivered') OR COALESCE(payment_status, 'em_aberto') != 'pago')`
       );
     }
@@ -947,6 +1001,8 @@ async function syncMelhorEnvioShipments({ shipmentIds = [], isAuto = false } = {
       const meStatus = (obj && obj.status ? String(obj.status).toLowerCase() : null)
         || (det && det.status)
         || s.melhor_envio_status;
+      const isCanceled = meStatus === 'canceled' || Boolean(det && det.canceled_at);
+      const isReturned = meStatus === 'undelivered';
       const isDelivered = meStatus === 'delivered' || Boolean(obj && obj.delivered_at) || Boolean(det && det.delivered_at);
       const isPosted = meStatus === 'posted' || Boolean(obj && obj.posted_at) || Boolean(det && det.posted_at);
 
@@ -960,8 +1016,12 @@ async function syncMelhorEnvioShipments({ shipmentIds = [], isAuto = false } = {
         || null;
 
       let nextFlowStatus = s.status;
-      if (isDelivered) {
+      if (isCanceled) {
+        nextFlowStatus = 'cancelado';
+      } else if (isDelivered) {
         nextFlowStatus = 'entregue';
+      } else if (isReturned) {
+        nextFlowStatus = 'devolvido';
       } else if (isPosted) {
         nextFlowStatus = 'a_caminho';
       } else if (['generated', 'released', 'paid'].includes(meStatus) && s.status === 'em_aberto') {
@@ -995,7 +1055,9 @@ async function syncMelhorEnvioShipments({ shipmentIds = [], isAuto = false } = {
       const trackingChanged = Boolean(newTracking && newTracking !== s.tracking_code);
       const statusChanged = nextFlowStatus !== s.status;
       const carrierChanged = nextCarrier !== s.selected_carrier || nextService !== s.selected_service;
-      const effectiveMeStatus = isDelivered ? 'delivered' : (isPosted ? 'posted' : meStatus);
+      const effectiveMeStatus = isCanceled
+        ? 'canceled'
+        : (isDelivered ? 'delivered' : (isReturned ? 'undelivered' : (isPosted ? 'posted' : meStatus)));
       const meMetaChanged = effectiveMeStatus !== s.melhor_envio_status || newProtocol !== s.melhor_envio_protocol;
 
       if (trackingChanged || statusChanged || meMetaChanged || priceChanged || carrierChanged) {
@@ -1012,6 +1074,8 @@ async function syncMelhorEnvioShipments({ shipmentIds = [], isAuto = false } = {
                markup_percent = ?,
                fixed_fee = ?,
                final_freight_price = ?,
+               cancel_reason = CASE WHEN ? = 'cancelado' THEN COALESCE(NULLIF(cancel_reason, ''), 'Cancelado no Melhor Envio') ELSE cancel_reason END,
+               canceled_at = CASE WHEN ? = 'cancelado' THEN COALESCE(canceled_at, CURRENT_TIMESTAMP) ELSE canceled_at END,
                melhor_envio_error = NULL
            WHERE id = ?`,
           [
@@ -1026,9 +1090,14 @@ async function syncMelhorEnvioShipments({ shipmentIds = [], isAuto = false } = {
             nextMarkup,
             nextFixed,
             nextFinalPrice,
+            nextFlowStatus,
+            nextFlowStatus,
             s.id
           ]
         );
+        if (nextFlowStatus === 'cancelado') {
+          await restoreShipmentStockIfNeeded(s.id);
+        }
         updated += 1;
         if (priceChanged) pricesUpdated += 1;
 
@@ -1179,16 +1248,16 @@ router.put('/:id/override-packages', (req, res) => {
   });
 });
 
-// 7. Atualizar status da solicitação (Separação, A caminho, Entregue) e Rastreio
+// 7. Atualizar status da solicitação (Em aberto, Em preparação, Em transporte, Entregue, Devolvido, Cancelado) e Rastreio
 router.put('/:id/status', (req, res) => {
   if (req.isClient) {
     return res.status(403).json({ error: 'Apenas administradores podem alterar o status de remessas.' });
   }
 
   const shipmentId = req.params.id;
-  const { status, tracking_code } = req.body;
+  const { status, tracking_code, cancel_reason } = req.body;
 
-  const validStatuses = ['draft', 'em_aberto', 'quoted', 'separacao', 'em_preparacao', 'a_caminho', 'dispatched', 'entregue', 'delivered'];
+  const validStatuses = ['draft', 'em_aberto', 'quoted', 'separacao', 'em_preparacao', 'a_caminho', 'dispatched', 'entregue', 'delivered', 'devolvido', 'cancelado'];
   if (status && !validStatuses.includes(status)) {
     return res.status(400).json({ error: 'Status inválido.' });
   }
@@ -1199,6 +1268,13 @@ router.put('/:id/status', (req, res) => {
   if (status) {
     updates.push('status = ?');
     params.push(status);
+    if (status === 'cancelado') {
+      updates.push('canceled_at = COALESCE(canceled_at, CURRENT_TIMESTAMP)');
+      if (cancel_reason !== undefined) {
+        updates.push('cancel_reason = ?');
+        params.push(String(cancel_reason).trim());
+      }
+    }
   }
 
   if (tracking_code !== undefined) {
@@ -1215,6 +1291,15 @@ router.put('/:id/status', (req, res) => {
   db.run(`UPDATE shipments SET ${updates.join(', ')} WHERE id = ?`, params, async function (err) {
     if (err) return res.status(500).json({ error: err.message });
 
+    let stockRestoreRes = null;
+    if (status === 'cancelado') {
+      try {
+        stockRestoreRes = await restoreShipmentStockIfNeeded(shipmentId);
+      } catch (srErr) {
+        console.warn('Aviso ao estornar estoque no cancelamento:', srErr.message);
+      }
+    }
+
     let webhookResult = null;
     try {
       if (typeof dispatchClientWebhook === 'function') {
@@ -1225,12 +1310,110 @@ router.put('/:id/status', (req, res) => {
     }
 
     res.json({
-      message: 'Remessa atualizada com sucesso!',
+      message: status === 'cancelado' && stockRestoreRes && stockRestoreRes.restored
+        ? `Remessa cancelada e ${stockRestoreRes.total_units} unidade(s) devolvida(s) ao estoque!`
+        : 'Remessa atualizada com sucesso!',
       status,
       tracking_code,
+      stock_restored: Boolean(stockRestoreRes && stockRestoreRes.restored),
+      units_restored: stockRestoreRes ? stockRestoreRes.total_units : 0,
       webhook_dispatched: Boolean(webhookResult && webhookResult.sent)
     });
   });
+});
+
+// 7B. Cancelar remessa com estorno automático de estoque, remoção da Carteira e cancelamento opcional no Melhor Envio (Admin Only)
+router.post('/:id/cancel', async (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Apenas administradores podem cancelar remessas.' });
+  }
+
+  const shipmentId = parseInt(req.params.id, 10);
+  if (isNaN(shipmentId)) {
+    return res.status(400).json({ error: 'ID de remessa inválido.' });
+  }
+
+  const { reason = '', cancel_in_melhor_envio = true } = req.body || {};
+  const cleanReason = String(reason || '').trim() || 'Cancelado pelo administrador no Flow';
+
+  try {
+    const shipment = await dbGetAsync(`SELECT * FROM shipments WHERE id = ?`, [shipmentId]);
+    if (!shipment) {
+      return res.status(404).json({ error: 'Remessa não encontrada.' });
+    }
+
+    const currStatus = String(shipment.status || '').toLowerCase();
+    if (['entregue', 'delivered'].includes(currStatus)) {
+      return res.status(400).json({ error: 'Não é possível cancelar uma remessa que já foi entregue.' });
+    }
+    if (currStatus === 'cancelado') {
+      return res.status(400).json({ error: 'Esta remessa já está cancelada.' });
+    }
+
+    // 1. Tentar cancelar também no Melhor Envio (se houver etiqueta vinculada e ainda não postada)
+    let meCanceled = false;
+    let meWarning = null;
+    const meStatus = String(shipment.melhor_envio_status || '').toLowerCase();
+    if (cancel_in_melhor_envio && shipment.melhor_envio_order_id && !['posted', 'delivered', 'canceled'].includes(meStatus)) {
+      const meRes = await cancelOrderInMelhorEnvio(
+        shipment.melhor_envio_order_id,
+        shipment.melhor_envio_status,
+        cleanReason
+      );
+      if (meRes && meRes.canceled) {
+        meCanceled = true;
+      } else if (meRes && meRes.error) {
+        meWarning = meRes.error;
+      }
+    }
+
+    // 2. Atualizar status da remessa para cancelado
+    await dbRunAsync(
+      `UPDATE shipments
+       SET status = 'cancelado',
+           cancel_reason = ?,
+           canceled_at = CURRENT_TIMESTAMP,
+           melhor_envio_status = CASE WHEN ? = 1 THEN 'canceled' ELSE melhor_envio_status END
+       WHERE id = ?`,
+      [cleanReason, meCanceled ? 1 : 0, shipmentId]
+    );
+
+    // 3. Devolver itens ao estoque (com trava anti-duplicidade)
+    const stockRes = await restoreShipmentStockIfNeeded(shipmentId);
+
+    // 4. Disparar webhook avisando o cliente (ex: Banlek)
+    let webhookResult = null;
+    try {
+      if (typeof dispatchClientWebhook === 'function') {
+        webhookResult = await dispatchClientWebhook(shipmentId, 'shipment.status_updated');
+      }
+    } catch (whErr) {
+      console.warn('Aviso ao disparar webhook de cancelamento:', whErr.message);
+    }
+
+    const parts = ['Remessa cancelada com sucesso!'];
+    if (stockRes.restored && stockRes.total_units > 0) {
+      parts.push(`${stockRes.total_units} unidade(s) devolvida(s) ao estoque.`);
+    }
+    if (meCanceled) {
+      parts.push('Etiqueta cancelada no Melhor Envio.');
+    }
+
+    res.json({
+      success: true,
+      shipment_id: shipmentId,
+      status: 'cancelado',
+      stock_restored: stockRes.restored,
+      units_restored: stockRes.total_units,
+      melhor_envio_canceled: meCanceled,
+      melhor_envio_warning: meWarning,
+      webhook_dispatched: Boolean(webhookResult && webhookResult.sent),
+      message: parts.join(' ')
+    });
+  } catch (err) {
+    console.error('Erro em POST /api/shipments/:id/cancel:', err);
+    res.status(500).json({ error: err.message || 'Erro ao cancelar remessa.' });
+  }
 });
 
 // 8. Excluir remessa / cobrança (Admin Only)

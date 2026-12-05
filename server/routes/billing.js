@@ -46,7 +46,7 @@ router.get('/summary', (req, res) => {
       COUNT(CASE WHEN payment_status IS NULL OR payment_status != 'pago' THEN 1 END) as count_em_aberto,
       COUNT(CASE WHEN payment_status = 'pago' THEN 1 END) as count_pago
     FROM shipments
-    WHERE status NOT IN ('draft', 'em_aberto')
+    WHERE status NOT IN ('draft', 'em_aberto', 'cancelado')
   `;
   const params = [];
 
@@ -103,7 +103,7 @@ router.get('/shipments', (req, res) => {
       s.created_at
     FROM shipments s
     LEFT JOIN clients c ON s.client_id = c.id
-    WHERE s.status NOT IN ('draft', 'em_aberto')
+    WHERE s.status NOT IN ('draft', 'em_aberto', 'cancelado')
   `;
   const params = [];
 
@@ -167,7 +167,7 @@ router.post('/close-cycle', (req, res) => {
   const findOpenQuery = `
     SELECT id, final_freight_price 
     FROM shipments 
-    WHERE status != 'draft' AND (payment_status IS NULL OR payment_status != 'pago') AND billing_id IS NULL
+    WHERE status NOT IN ('draft', 'em_aberto', 'cancelado') AND (payment_status IS NULL OR payment_status != 'pago') AND billing_id IS NULL
   `;
 
   db.all(findOpenQuery, [], (err, openShipments) => {
@@ -487,7 +487,7 @@ router.get('/notifications-summary', (req, res) => {
     // Admin counts
     runCount(`SELECT COUNT(*) as cnt FROM store_orders WHERE status = 'em_aberto'`),
     runCount(`SELECT COUNT(*) as cnt FROM shipments WHERE status = 'em_aberto'`),
-    runCount(`SELECT COUNT(*) as cnt FROM shipments WHERE status NOT IN ('draft', 'em_aberto') AND payment_status = 'aguardando_pagamento'`),
+    runCount(`SELECT COUNT(*) as cnt FROM shipments WHERE status NOT IN ('draft', 'em_aberto', 'cancelado') AND payment_status = 'aguardando_pagamento'`),
     runCount(`SELECT COUNT(*) as cnt FROM store_orders WHERE status NOT IN ('aguardando_aprovacao_mae', 'recusado_matriz', 'em_aberto', 'cancelado') AND payment_status = 'aguardando_pagamento'`),
 
     // Client / Mother counts & document keys
@@ -495,7 +495,7 @@ router.get('/notifications-summary', (req, res) => {
       ? runCount(`SELECT COUNT(*) as cnt FROM store_orders WHERE (client_id = ? OR parent_client_id = ?) AND status = 'aguardando_aprovacao_mae'`, [clientId, clientId])
       : Promise.resolve(0),
     clientId
-      ? runAll(`SELECT id, boleto_url, nf_url, billed_at FROM shipments WHERE status NOT IN ('draft', 'em_aberto') AND ${shipClientWhere} AND COALESCE(payment_status, 'em_aberto') != 'pago' AND ((boleto_url IS NOT NULL AND boleto_url != '') OR (nf_url IS NOT NULL AND nf_url != ''))`, shipClientParams)
+      ? runAll(`SELECT id, boleto_url, nf_url, billed_at FROM shipments WHERE status NOT IN ('draft', 'em_aberto', 'cancelado') AND ${shipClientWhere} AND COALESCE(payment_status, 'em_aberto') != 'pago' AND ((boleto_url IS NOT NULL AND boleto_url != '') OR (nf_url IS NOT NULL AND nf_url != ''))`, shipClientParams)
       : Promise.resolve([]),
     clientId
       ? runAll(`SELECT id, boleto_url, nf_url, billed_at FROM store_orders WHERE status NOT IN ('aguardando_aprovacao_mae', 'recusado_matriz', 'em_aberto', 'cancelado') AND ${storeClientWhere} AND COALESCE(payment_status, 'em_aberto') != 'pago' AND ((boleto_url IS NOT NULL AND boleto_url != '') OR (nf_url IS NOT NULL AND nf_url != ''))`, storeClientParams)
@@ -578,7 +578,7 @@ router.get('/export-statement', async (req, res) => {
         s.nf_number, s.nf_url, s.boleto_url, s.billed_at, s.created_at
       FROM shipments s
       LEFT JOIN clients c ON s.client_id = c.id
-      WHERE s.status NOT IN ('draft', 'em_aberto')
+      WHERE s.status NOT IN ('draft', 'em_aberto', 'cancelado')
     `;
     const shipParams = [];
 

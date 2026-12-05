@@ -1736,11 +1736,15 @@ function filterShipments() {
       const isSeparacao = ['separacao', 'em_preparacao', 'draft', 'quoted'].includes(statusRaw);
       const isACaminho = ['a_caminho', 'dispatched'].includes(statusRaw);
       const isEntregue = ['entregue', 'delivered'].includes(statusRaw);
+      const isDevolvido = statusRaw === 'devolvido';
+      const isCancelado = statusRaw === 'cancelado';
 
       if (statusFilter === 'em_aberto' && !isEmAberto) return false;
       if (statusFilter === 'preparacao' && !isSeparacao) return false;
       if (statusFilter === 'a_caminho' && !isACaminho) return false;
       if (statusFilter === 'entregue' && !isEntregue) return false;
+      if (statusFilter === 'devolvido' && !isDevolvido) return false;
+      if (statusFilter === 'cancelado' && !isCancelado) return false;
     }
 
     // 2B. Filtro por Status Melhor Envio
@@ -1866,6 +1870,8 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
     let isSeparacao = ['separacao', 'em_preparacao', 'draft', 'quoted'].includes(statusRaw);
     let isACaminho = ['a_caminho', 'dispatched'].includes(statusRaw);
     let isEntregue = ['entregue', 'delivered'].includes(statusRaw);
+    let isDevolvido = statusRaw === 'devolvido';
+    let isCancelado = statusRaw === 'cancelado';
 
     let statusTitleText = 'Em preparação';
     let statusHeadlineText = 'Separação do pedido';
@@ -1876,7 +1882,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
       statusHeadlineText = 'Aguardando conferência e aprovação';
       statusSubtitleText = 'Nosso colaborador está conferindo os detalhes da sua remessa.';
     } else if (isACaminho) {
-      statusTitleText = 'Envio no prazo';
+      statusTitleText = 'Em transporte';
       statusHeadlineText = `Chegará em ${s.delivery_days || 3} dias úteis`;
       statusSubtitleText = s.tracking_code 
         ? `Código de Rastreio: <strong>${s.tracking_code}</strong> | Despachado via ${s.selected_carrier || 'Transportadora'}` 
@@ -1885,21 +1891,40 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
       statusTitleText = 'Entregue';
       statusHeadlineText = 'Pedido Entregue no Destino';
       statusSubtitleText = 'Entregue com sucesso no endereço cadastrado.';
+    } else if (isDevolvido) {
+      statusTitleText = 'Devolvido ao remetente';
+      statusHeadlineText = 'Encomenda devolvida ao remetente';
+      statusSubtitleText = 'Insucesso na entrega ou retorno pela transportadora.';
+    } else if (isCancelado) {
+      statusTitleText = 'Cancelado';
+      statusHeadlineText = 'Remessa cancelada';
+      statusSubtitleText = s.cancel_reason ? `Motivo: ${escapeHtml(s.cancel_reason)}` : 'Remessa cancelada pelo administrador.';
     }
 
     const createdDate = s.created_at ? new Date(s.created_at).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
 
-    const statusBadgeTopHTML = isEmAberto
-      ? `<span style="font-size: 0.95rem; font-weight: 700; color: #d97706;">Em aberto</span>`
-      : `<span style="font-size: 0.95rem; font-weight: 700; color: ${isEntregue ? '#16a34a' : (isACaminho ? '#0284c7' : '#d97706')};">
-           ${isEntregue ? 'Entregue' : (isACaminho ? 'A caminho' : 'Em preparação')}
-         </span>`;
+    let statusBadgeTopHTML = `<span style="font-size: 0.95rem; font-weight: 700; color: #d97706;">Em preparação</span>`;
+    if (isEmAberto) {
+      statusBadgeTopHTML = `<span style="font-size: 0.95rem; font-weight: 700; color: #d97706;">Em aberto</span>`;
+    } else if (isACaminho) {
+      statusBadgeTopHTML = `<span style="font-size: 0.95rem; font-weight: 700; color: #0284c7;">Em transporte</span>`;
+    } else if (isEntregue) {
+      statusBadgeTopHTML = `<span style="font-size: 0.95rem; font-weight: 700; color: #16a34a;">Entregue</span>`;
+    } else if (isDevolvido) {
+      statusBadgeTopHTML = `<span style="font-size: 0.92rem; font-weight: 800; color: #c2410c; background: #fff7ed; border: 1px solid #fdba74; padding: 0.16rem 0.55rem; border-radius: 6px;">Devolvido ao remetente</span>`;
+    } else if (isCancelado) {
+      statusBadgeTopHTML = `<span style="font-size: 0.92rem; font-weight: 800; color: #b91c1c; background: #fef2f2; border: 1px solid #fca5a5; padding: 0.16rem 0.55rem; border-radius: 6px;">Cancelado</span>`;
+    }
 
     const isSelected = window.selectedShipmentIds && window.selectedShipmentIds.has(Number(s.id));
     const meStatus = String(s.melhor_envio_status || '').toLowerCase();
     let meBadgeHTML = '';
     if (s.melhor_envio_order_id) {
-      if (['generated', 'released', 'paid'].includes(meStatus)) {
+      if (meStatus === 'canceled') {
+        meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 0.2rem 0.58rem; border-radius: 6px;">Cancelada ME</span>`;
+      } else if (meStatus === 'undelivered') {
+        meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #c2410c; background: #fff7ed; border: 1px solid #fdba74; padding: 0.2rem 0.58rem; border-radius: 6px;">Devolvida ME</span>`;
+      } else if (['generated', 'released', 'paid'].includes(meStatus)) {
         meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #15803d; background: #ecfdf5; border: 1px solid #86efac; padding: 0.2rem 0.58rem; border-radius: 6px;">Etiqueta Oficial ME</span>`;
       } else if (meStatus === 'posted') {
         meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #1d4ed8; background: #eff6ff; border: 1px solid #93c5fd; padding: 0.2rem 0.58rem; border-radius: 6px;">Postado ME</span>`;
@@ -1912,8 +1937,14 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
       meBadgeHTML = `<span title="${escapeHtml(s.melhor_envio_error)}" style="font-size: 0.74rem; font-weight: 700; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 0.2rem 0.58rem; border-radius: 6px; cursor: help;">Erro ME (passe o mouse)</span>`;
     }
 
+    const cardBorderLeft = isCancelado
+      ? 'border-left: 5px solid #ef4444; background: #fffafa;'
+      : (isDevolvido
+        ? 'border-left: 5px solid #ea580c;'
+        : (isEmAberto ? 'border-left: 5px solid #f59e0b;' : ''));
+
     return `
-      <div class="shipment-card" style="${isEmAberto ? 'border-left: 5px solid #f59e0b;' : ''}${isSelected ? ' box-shadow: 0 0 0 2px #7c3aed;' : ''}">
+      <div class="shipment-card" style="${cardBorderLeft}${isSelected ? ' box-shadow: 0 0 0 2px #7c3aed;' : ''}">
         <!-- Top Bar: Checkbox + Status & Badge do Cliente à Esquerda | Código & Transportadora à Direita -->
         <div class="shipment-card-top-bar">
           <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
@@ -1930,6 +1961,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
             </span>
             ` : ''}
             ${currentRole === 'admin' ? meBadgeHTML : ''}
+            ${(isCancelado && s.stock_restored) ? `<span style="font-size: 0.72rem; font-weight: 700; color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 0.18rem 0.55rem; border-radius: 6px;">Estoque estornado</span>` : ''}
           </div>
 
           <div style="display: flex; align-items: center; gap: 0.6rem; text-align: right; flex-wrap: wrap;">
@@ -1954,55 +1986,75 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
                 <div><strong>${s.recipient_name || 'Destinatário não informado'}</strong></div>
                 <div>${s.dest_address ? s.dest_address : 'Endereço não informado'}</div>
                 <div>${s.dest_city || ''} ${s.dest_state ? '- ' + s.dest_state : ''} ${s.dest_cep ? '| CEP: ' + s.dest_cep : ''}</div>
+                ${(isCancelado && s.cancel_reason) ? `<div style="margin-top: 0.3rem; color: #b91c1c; font-size: 0.78rem; font-weight: 600;">Motivo: ${escapeHtml(s.cancel_reason)}</div>` : ''}
               </div>
 
               <!-- Botões de Ação Inline (Fundo branco normal) -->
               <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap; align-items: center;">
                 <button class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #cbd5e1; color: #334155;" onclick="openShipmentDetailModal(${s.id})">Ver Mais / Detalhes</button>
                 ${s.nf_url ? `<a href="${escapeHtml(s.nf_url)}" download target="_blank" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">Baixar NF</a>` : ''}
-                ${(currentRole === 'admin' && s.melhor_envio_label_url) ? `<a href="${escapeHtml(s.melhor_envio_label_url)}" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">Etiqueta Oficial ME (PDF)</a>` : ''}
+                ${(currentRole === 'admin' && s.melhor_envio_label_url && !isCancelado) ? `<a href="${escapeHtml(s.melhor_envio_label_url)}" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">Etiqueta Oficial ME (PDF)</a>` : ''}
                 <button class="btn btn-secondary admin-only ${currentRole === 'admin' ? '' : 'hidden'}" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid ${isEmAberto ? '#f59e0b' : '#cbd5e1'}; color: ${isEmAberto ? '#b45309' : '#334155'}; font-weight: ${isEmAberto ? '800' : '600'};" onclick="openUpdateStatusModal(${s.id}, '${s.status}', '${s.tracking_code || ''}')">
                   ${isEmAberto ? 'Aprovar / Alterar Status (Admin)' : 'Atualizar Status (Admin)'}
                 </button>
+                ${(!isCancelado && !isEntregue) ? `<button class="btn btn-secondary admin-only ${currentRole === 'admin' ? '' : 'hidden'}" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #fca5a5; color: #b91c1c; font-weight: 700;" onclick="openCancelShipmentModal(${s.id})">Cancelar Remessa</button>` : ''}
               </div>
             </div>
           </div>
 
           <!-- Coluna Direita: Linha do Tempo Compacta -->
           <div class="shipment-timeline-compact">
-            <div class="timeline-step-compact ${isEmAberto ? 'active' : 'completed'}">
-              <div class="timeline-dot" style="${isEmAberto ? 'background: #f59e0b; box-shadow: 0 0 0 3px #fef3c7;' : ''}"></div>
-              <div class="timeline-step-compact-title" style="${isEmAberto ? 'color: #b45309; font-weight: 800;' : ''}">
-                Em aberto ${createdDate ? `<span style="font-weight: 400; font-size: 0.74rem; color: #94a3b8;">(${createdDate})</span>` : ''}
+            ${isCancelado ? `
+              <div class="timeline-step-compact active">
+                <div class="timeline-dot" style="background: #dc2626; box-shadow: 0 0 0 3px #fee2e2;"></div>
+                <div class="timeline-step-compact-title" style="color: #b91c1c; font-weight: 800;">
+                  Remessa Cancelada ${createdDate ? `<span style="font-weight: 400; font-size: 0.74rem; color: #94a3b8;">(criada em ${createdDate})</span>` : ''}
+                </div>
+                <div class="timeline-step-compact-subtext">${s.cancel_reason ? escapeHtml(s.cancel_reason) : 'Cancelada pelo administrador.'} ${s.stock_restored ? '• Itens devolvidos ao estoque.' : ''}</div>
               </div>
-              <div class="timeline-step-compact-subtext">${isEmAberto ? 'Aguardando conferência e aprovação da equipe.' : 'Pedido conferido e aprovado.'}</div>
-            </div>
+            ` : `
+              <div class="timeline-step-compact ${isEmAberto ? 'active' : 'completed'}">
+                <div class="timeline-dot" style="${isEmAberto ? 'background: #f59e0b; box-shadow: 0 0 0 3px #fef3c7;' : ''}"></div>
+                <div class="timeline-step-compact-title" style="${isEmAberto ? 'color: #b45309; font-weight: 800;' : ''}">
+                  Em aberto ${createdDate ? `<span style="font-weight: 400; font-size: 0.74rem; color: #94a3b8;">(${createdDate})</span>` : ''}
+                </div>
+                <div class="timeline-step-compact-subtext">${isEmAberto ? 'Aguardando conferência e aprovação da equipe.' : 'Pedido conferido e aprovado.'}</div>
+              </div>
 
-            <div class="timeline-step-compact ${isSeparacao ? 'active' : ((isACaminho || isEntregue) ? 'completed' : '')}">
-              <div class="timeline-dot"></div>
-              <div class="timeline-step-compact-title">
-                Em preparação
+              <div class="timeline-step-compact ${isSeparacao ? 'active' : ((isACaminho || isEntregue || isDevolvido) ? 'completed' : '')}">
+                <div class="timeline-dot"></div>
+                <div class="timeline-step-compact-title">
+                  Em preparação
+                </div>
+                <div class="timeline-step-compact-subtext">Separação do pedido no estoque.</div>
               </div>
-              <div class="timeline-step-compact-subtext">Separação do pedido no estoque.</div>
-            </div>
 
-            <div class="timeline-step-compact ${isACaminho ? 'active' : (isEntregue ? 'completed' : '')}">
-              <div class="timeline-dot"></div>
-              <div class="timeline-step-compact-title">A caminho</div>
-              <div class="timeline-step-compact-subtext">
-                ${isACaminho || isEntregue 
-                  ? (s.tracking_code ? `Rastreio: <strong style="color: #0f172a;">${s.tracking_code}</strong> (${s.selected_carrier})` : `Em trânsito com a transportadora.`) 
-                  : 'Aguardando despacho pelo admin.'}
+              <div class="timeline-step-compact ${isACaminho ? 'active' : ((isEntregue || isDevolvido) ? 'completed' : '')}">
+                <div class="timeline-dot"></div>
+                <div class="timeline-step-compact-title">Em transporte</div>
+                <div class="timeline-step-compact-subtext">
+                  ${isACaminho || isEntregue || isDevolvido
+                    ? (s.tracking_code ? `Rastreio: <strong style="color: #0f172a;">${s.tracking_code}</strong> (${s.selected_carrier})` : `Em transporte com a transportadora.`)
+                    : 'Aguardando despacho pelo admin.'}
+                </div>
               </div>
-            </div>
 
-            <div class="timeline-step-compact step-entrega ${isEntregue ? 'active delivered' : ''}">
-              <div class="timeline-dot ${isEntregue ? 'dot-delivered' : ''}"></div>
-              <div class="timeline-step-compact-title ${isEntregue ? 'title-delivered' : ''}">Entrega</div>
-              <div class="timeline-step-compact-subtext">
-                ${isEntregue ? 'Pedido entregue no destino final.' : 'Aguardando entrega no endereço.'}
-              </div>
-            </div>
+              ${isDevolvido ? `
+                <div class="timeline-step-compact active">
+                  <div class="timeline-dot" style="background: #ea580c; box-shadow: 0 0 0 3px #ffedd5;"></div>
+                  <div class="timeline-step-compact-title" style="color: #c2410c; font-weight: 800;">Devolvido ao remetente</div>
+                  <div class="timeline-step-compact-subtext">Insucesso na entrega ou retorno pela transportadora.</div>
+                </div>
+              ` : `
+                <div class="timeline-step-compact step-entrega ${isEntregue ? 'active delivered' : ''}">
+                  <div class="timeline-dot ${isEntregue ? 'dot-delivered' : ''}"></div>
+                  <div class="timeline-step-compact-title ${isEntregue ? 'title-delivered' : ''}">Entregue</div>
+                  <div class="timeline-step-compact-subtext">
+                    ${isEntregue ? 'Pedido entregue no destino final.' : 'Aguardando entrega no endereço.'}
+                  </div>
+                </div>
+              `}
+            `}
           </div>
         </div>
       </div>
@@ -2972,6 +3024,8 @@ function openUpdateStatusModal(shipmentId, currentStatus, currentTracking) {
     else if (['separacao', 'em_preparacao', 'draft', 'quoted'].includes(normalized)) select.value = 'separacao';
     else if (['a_caminho', 'dispatched'].includes(normalized)) select.value = 'a_caminho';
     else if (['entregue', 'delivered'].includes(normalized)) select.value = 'entregue';
+    else if (normalized === 'devolvido') select.value = 'devolvido';
+    else if (normalized === 'cancelado') select.value = 'cancelado';
   }
 
   const trackingInput = document.getElementById('input-shipment-tracking');
@@ -2979,6 +3033,75 @@ function openUpdateStatusModal(shipmentId, currentStatus, currentTracking) {
 
   document.getElementById('modal-update-status').classList.remove('hidden');
 }
+
+function openCancelShipmentModal(shipmentId) {
+  if (currentRole !== 'admin') return showToast('Acesso restrito ao administrador.', 'warning');
+  const entry = (window.allDetailedShipments || []).find(d => Number(d.shipment && d.shipment.id) === Number(shipmentId));
+  const s = entry ? entry.shipment : null;
+  const items = entry && Array.isArray(entry.items) ? entry.items : [];
+  const totalUnits = items.reduce((acc, it) => acc + (parseInt(it.quantity, 10) || 0), 0);
+
+  document.getElementById('cancel-shipment-id').value = shipmentId;
+  const reasonEl = document.getElementById('cancel-shipment-reason');
+  if (reasonEl) reasonEl.value = '';
+
+  const infoEl = document.getElementById('cancel-shipment-info');
+  if (infoEl && s) {
+    infoEl.innerHTML = `
+      <div><strong>Remessa:</strong> ${escapeHtml(s.code)}${s.external_order_id ? ' • Pedido #' + escapeHtml(s.external_order_id) : ''}</div>
+      <div><strong>Destinatário:</strong> ${escapeHtml(s.recipient_name || 'Não informado')} (${escapeHtml(s.dest_city || '')}${s.dest_state ? '/' + escapeHtml(s.dest_state) : ''})</div>
+      <div><strong>Itens a devolver ao estoque:</strong> ${totalUnits} unidade(s)</div>
+    `;
+  }
+
+  const meWrap = document.getElementById('cancel-shipment-me-wrap');
+  const meChk = document.getElementById('chk-cancel-in-me');
+  const meStatus = String((s && s.melhor_envio_status) || '').toLowerCase();
+  const canCancelInMe = Boolean(s && s.melhor_envio_order_id && !['posted', 'delivered', 'canceled'].includes(meStatus));
+  if (meWrap) meWrap.style.display = canCancelInMe ? 'block' : 'none';
+  if (meChk) meChk.checked = canCancelInMe;
+
+  openModal('modal-cancel-shipment');
+}
+
+async function confirmCancelShipment() {
+  const shipmentId = document.getElementById('cancel-shipment-id')?.value;
+  const reason = (document.getElementById('cancel-shipment-reason')?.value || '').trim();
+  const cancelInMe = Boolean(document.getElementById('chk-cancel-in-me')?.checked);
+  const btn = document.getElementById('btn-confirm-cancel-shipment');
+  if (!shipmentId) return;
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Cancelando...'; }
+  try {
+    const res = await fetch(`/api/shipments/${shipmentId}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reason,
+        cancel_in_melhor_envio: cancelInMe
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Erro ao cancelar remessa.');
+
+    showToast(data.message || 'Remessa cancelada com sucesso!', 'success');
+    if (data.melhor_envio_warning) {
+      showToast('Aviso Melhor Envio: ' + data.melhor_envio_warning, 'warning');
+    }
+
+    closeModal('modal-cancel-shipment');
+    await loadShipments();
+    if (typeof loadProducts === 'function') loadProducts();
+    if (typeof loadBillingData === 'function') loadBillingData();
+    if (typeof refreshSystemNotifications === 'function') refreshSystemNotifications();
+  } catch (err) {
+    showToast(err.message || 'Erro ao cancelar remessa.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Confirmar Cancelamento'; }
+  }
+}
+window.openCancelShipmentModal = openCancelShipmentModal;
+window.confirmCancelShipment = confirmCancelShipment;
 
 async function saveShipmentStatus(e) {
   if (e) e.preventDefault();
@@ -4072,7 +4195,7 @@ async function loadBillingData() {
     const rawShipments = shipmentsRes.ok ? await shipmentsRes.json() : [];
     // Garantir que pedidos com status operacional 'em_aberto' ou 'draft' NÃO entrem na carteira
     windowBillingShipments = Array.isArray(rawShipments)
-      ? rawShipments.filter(s => s.shipment_status !== 'em_aberto' && s.shipment_status !== 'draft' && s.status !== 'em_aberto' && s.status !== 'draft')
+      ? rawShipments.filter(s => !['em_aberto', 'draft', 'cancelado'].includes(s.shipment_status) && !['em_aberto', 'draft', 'cancelado'].includes(s.status))
       : [];
 
     const rawStoreOrders = storeOrdersRes.ok ? await storeOrdersRes.json() : [];
@@ -5664,7 +5787,7 @@ async function loadClientBilling(clientId) {
 
     const rawShipments = shipmentsRes.ok ? await shipmentsRes.json() : [];
     const shipments = Array.isArray(rawShipments)
-      ? rawShipments.filter(s => s.shipment_status !== 'em_aberto' && s.shipment_status !== 'draft' && s.status !== 'em_aberto' && s.status !== 'draft')
+      ? rawShipments.filter(s => !['em_aberto', 'draft', 'cancelado'].includes(s.shipment_status) && !['em_aberto', 'draft', 'cancelado'].includes(s.status))
       : [];
 
     const rawStoreOrders = storeOrdersRes.ok ? await storeOrdersRes.json() : [];

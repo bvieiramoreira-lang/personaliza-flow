@@ -548,13 +548,15 @@
             </div>
 
             <!-- Filtro por Status da Remessa (Somente a caixa) -->
-            <div style="min-width: 160px;">
+            <div style="min-width: 175px;">
               <select id="filter-shipment-status" class="form-control" onchange="filterShipments()" style="height: 38px; font-size: 0.85rem; font-weight: 500; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
                 <option value="all">Todos os Status</option>
                 <option value="em_aberto">Em aberto (Aprovar)</option>
                 <option value="preparacao">Em preparação</option>
-                <option value="a_caminho">A caminho</option>
+                <option value="a_caminho">Em transporte</option>
                 <option value="entregue">Entregue</option>
+                <option value="devolvido">Devolvido ao remetente</option>
+                <option value="cancelado">Cancelado</option>
               </select>
             </div>
 
@@ -3142,9 +3144,11 @@ Headers:
           <label for="select-shipment-status">Etapa do Envio <span style="color: red;">*</span></label>
           <select id="select-shipment-status" class="form-control" required style="width: 100%; padding: 0.75rem; border-radius: 8px; border: 1px solid var(--border-color);">
             <option value="em_aberto">0. Em aberto (Aguardando conferência/aprovação)</option>
-            <option value="separacao">1. Separação do pedido (Em preparação - Aprova p/ Carteira)</option>
-            <option value="a_caminho">2. A caminho (Despachado)</option>
-            <option value="entregue">3. Entrega (Pedido entregue)</option>
+            <option value="separacao">1. Em preparação (Separação - Aprova p/ Carteira)</option>
+            <option value="a_caminho">2. Em transporte (Despachado)</option>
+            <option value="entregue">3. Entregue (Pedido entregue)</option>
+            <option value="devolvido">4. Devolvido ao remetente</option>
+            <option value="cancelado">5. Cancelado (Estorna estoque e remove da Carteira)</option>
           </select>
         </div>
 
@@ -3390,14 +3394,63 @@ Headers:
         <label for="bulk-status-select" style="font-size: 0.8rem; font-weight: 700;">Novo Status para todas as selecionadas</label>
         <select id="bulk-status-select" class="form-control" style="width: 100%; height: 40px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; font-weight: 600;">
           <option value="separacao">Em preparação (Aprovar e liberar separação)</option>
-          <option value="a_caminho">A caminho (Despachado)</option>
+          <option value="a_caminho">Em transporte (Despachado)</option>
           <option value="entregue">Entregue</option>
+          <option value="devolvido">Devolvido ao remetente</option>
+          <option value="cancelado">Cancelado (Estorna estoque e remove da Carteira)</option>
           <option value="em_aberto">Voltar para Em aberto</option>
         </select>
       </div>
       <div style="display: flex; justify-content: flex-end; gap: 0.6rem;">
         <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-bulk-status')">Cancelar</button>
         <button type="button" id="btn-confirm-bulk-status" class="btn btn-primary btn-sm" onclick="confirmBulkStatusUpdate()">Aplicar em Lote</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CANCELAR REMESSA (ESTORNO DE ESTOQUE + CARTEIRA + MELHOR ENVIO) -->
+  <div id="modal-cancel-shipment" class="modal-overlay hidden">
+    <div class="modal-content" style="max-width: 480px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem;">
+        <h3 style="font-size: 1.08rem; font-weight: 800; color: #b91c1c; margin: 0;">Cancelar Remessa</h3>
+        <button type="button" onclick="closeModal('modal-cancel-shipment')" style="background: none; border: none; font-size: 1.35rem; color: #64748b; cursor: pointer;">&times;</button>
+      </div>
+
+      <input type="hidden" id="cancel-shipment-id">
+
+      <div id="cancel-shipment-info" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.7rem 0.85rem; margin-bottom: 0.9rem; font-size: 0.82rem; color: #334155;">
+        Remessa selecionada...
+      </div>
+
+      <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 0.7rem 0.85rem; margin-bottom: 0.9rem; font-size: 0.79rem; color: #991b1b; line-height: 1.45;">
+        <strong>O que acontece ao cancelar:</strong><br>
+        • Os itens desta remessa serão <strong>devolvidos automaticamente ao estoque</strong>.<br>
+        • A cobrança será <strong>removida da Carteira</strong> do cliente.<br>
+        • O sistema do cliente será notificado via Webhook (se ativo).
+      </div>
+
+      <div class="form-group" style="margin-bottom: 0.75rem;">
+        <label for="cancel-shipment-reason" style="font-size: 0.78rem; font-weight: 700;">Motivo do Cancelamento</label>
+        <input type="text" id="cancel-shipment-reason" placeholder="Ex: Dados incorretos, desistência do cliente, pedido duplicado..." style="width: 100%; padding: 0.55rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.84rem;">
+        <div style="display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.4rem;">
+          <button type="button" onclick="document.getElementById('cancel-shipment-reason').value='Dados incorretos do destinatário'" style="font-size: 0.7rem; padding: 0.18rem 0.5rem; border: 1px solid #cbd5e1; border-radius: 999px; background: #fff; color: #475569; cursor: pointer;">Dados incorretos</button>
+          <button type="button" onclick="document.getElementById('cancel-shipment-reason').value='Desistência do cliente'" style="font-size: 0.7rem; padding: 0.18rem 0.5rem; border: 1px solid #cbd5e1; border-radius: 999px; background: #fff; color: #475569; cursor: pointer;">Desistência do cliente</button>
+          <button type="button" onclick="document.getElementById('cancel-shipment-reason').value='Pedido duplicado'" style="font-size: 0.7rem; padding: 0.18rem 0.5rem; border: 1px solid #cbd5e1; border-radius: 999px; background: #fff; color: #475569; cursor: pointer;">Pedido duplicado</button>
+        </div>
+      </div>
+
+      <div id="cancel-shipment-me-wrap" style="display: none; margin-bottom: 1rem; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 0.65rem 0.8rem;">
+        <label style="display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; font-weight: 600; color: #92400e; cursor: pointer; margin: 0;">
+          <input type="checkbox" id="chk-cancel-in-me" checked style="width: 16px; height: 16px;">
+          <span>Cancelar também a etiqueta no <strong>Melhor Envio</strong> (estorno na Melhor Carteira, se ainda não postada)</span>
+        </label>
+      </div>
+
+      <div style="display: flex; justify-content: flex-end; gap: 0.6rem;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-cancel-shipment')">Voltar</button>
+        <button type="button" id="btn-confirm-cancel-shipment" class="btn btn-danger btn-sm" onclick="confirmCancelShipment()" style="background: #dc2626; color: #ffffff; border: none; font-weight: 700; padding: 0.5rem 0.95rem;">
+          Confirmar Cancelamento
+        </button>
       </div>
     </div>
   </div>
@@ -3514,6 +3567,6 @@ Headers:
     </div>
   </div>
 
-  <script src="js/app.js?v=1803500005"></script>
+  <script src="js/app.js?v=1803500006"></script>
 </body>
 </html>

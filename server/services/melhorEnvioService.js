@@ -456,6 +456,7 @@ async function getOrderDetails(orderId, config) {
       tracking: ord.tracking ? String(ord.tracking).trim() : null,
       delivered_at: ord.delivered_at || null,
       posted_at: ord.posted_at || null,
+      canceled_at: ord.canceled_at || null,
       price: (rawPrice !== null && !isNaN(rawPrice) && rawPrice > 0) ? rawPrice : null,
       service_id: svcId,
       carrier_name: (ord.service && ord.service.company && ord.service.company.name) || (fallbackSvc ? fallbackSvc.company : null),
@@ -464,6 +465,55 @@ async function getOrderDetails(orderId, config) {
     };
   } catch (err) {
     return null;
+  }
+}
+
+async function cancelOrderInMelhorEnvio(orderId, meStatus, description, configOverride) {
+  const config = configOverride || await getMelhorEnvioConfig();
+  if (!config.hasToken || !orderId) {
+    return { canceled: false, error: 'Token ou ID da etiqueta Melhor Envio indisponível.' };
+  }
+
+  const normalizedMeStatus = String(meStatus || '').toLowerCase();
+  const headers = getHeaders(config.token, config.sender.email);
+  const cancelDesc = String(description || 'Cancelado pelo administrador no Personaliza Flow').slice(0, 200);
+
+  // 1. Se ainda está no carrinho/pendente, tentar remover do carrinho primeiro
+  if (['', 'cart', 'pending'].includes(normalizedMeStatus)) {
+    try {
+      await axios.delete(`${config.baseUrl}/me/cart/${encodeURIComponent(orderId)}`, {
+        headers,
+        timeout: 15000
+      });
+      return { canceled: true, method: 'cart_delete' };
+    } catch (delErr) {
+      // Se já foi pago fora do Flow (404/422 no carrinho), tenta cancelar como etiqueta paga abaixo
+      const status = delErr.response ? delErr.response.status : 0;
+      if (status !== 404 && status !== 422) {
+        return { canceled: false, error: extractMelhorEnvioError(delErr) };
+      }
+    }
+  }
+
+  // 2. Cancelar etiqueta paga/gerada (ainda não postada) via /me/shipment/cancel
+  try {
+    const resp = await axios.post(
+      `${config.baseUrl}/me/shipment/cancel`,
+      {
+        order: {
+          id: orderId,
+          reason_id: 2,
+          description: cancelDesc
+        }
+      },
+      {
+        headers,
+        timeout: 15000
+      }
+    );
+    return { canceled: true, method: 'shipment_cancel', data: resp.data };
+  } catch (err) {
+    return { canceled: false, error: extractMelhorEnvioError(err) };
   }
 }
 
@@ -529,6 +579,7 @@ module.exports = {
   printLabels,
   trackOrders,
   getOrderDetails,
+  cancelOrderInMelhorEnvio,
   extractMelhorEnvioError,
   getCartDashboardUrl
 };

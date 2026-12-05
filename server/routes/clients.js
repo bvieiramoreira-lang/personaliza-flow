@@ -20,9 +20,9 @@ router.get('/', (req, res) => {
       (SELECT COUNT(*) FROM clients b WHERE b.parent_client_id = c.id) as total_branches,
       (SELECT COUNT(*) FROM products p WHERE p.client_id = c.id) as total_products,
       (SELECT COUNT(*) FROM shipments s WHERE s.client_id = c.id) as total_shipments,
-      (SELECT COALESCE(SUM(s.final_freight_price), 0) FROM shipments s WHERE (s.client_id = c.id OR s.parent_client_id = c.id) AND s.status NOT IN ('draft', 'em_aberto') AND (s.payment_status IS NULL OR s.payment_status != 'pago')) +
+      (SELECT COALESCE(SUM(s.final_freight_price), 0) FROM shipments s WHERE (s.client_id = c.id OR s.parent_client_id = c.id) AND s.status NOT IN ('draft', 'em_aberto', 'cancelado') AND (s.payment_status IS NULL OR s.payment_status != 'pago')) +
       (SELECT COALESCE(SUM(so.total_amount), 0) FROM store_orders so WHERE (so.client_id = c.id OR so.parent_client_id = c.id) AND so.status NOT IN ('cancelado', 'em_aberto', 'aguardando_aprovacao_mae', 'recusado_matriz') AND (so.payment_status IS NULL OR so.payment_status != 'pago')) as open_balance,
-      (SELECT COALESCE(SUM(s.final_freight_price), 0) FROM shipments s WHERE (s.client_id = c.id OR s.parent_client_id = c.id) AND s.status NOT IN ('draft', 'em_aberto') AND s.payment_status = 'pago') +
+      (SELECT COALESCE(SUM(s.final_freight_price), 0) FROM shipments s WHERE (s.client_id = c.id OR s.parent_client_id = c.id) AND s.status NOT IN ('draft', 'em_aberto', 'cancelado') AND s.payment_status = 'pago') +
       (SELECT COALESCE(SUM(so.total_amount), 0) FROM store_orders so WHERE (so.client_id = c.id OR so.parent_client_id = c.id) AND so.status NOT IN ('cancelado', 'em_aberto', 'aguardando_aprovacao_mae', 'recusado_matriz') AND so.payment_status = 'pago') as paid_balance
     FROM clients c
     WHERE c.role = 'client'
@@ -407,7 +407,7 @@ router.get('/:id', (req, res) => {
                      FROM clients WHERE parent_client_id = ? ORDER BY id DESC`,
                     [clientId],
                     (bErr, branches) => {
-                      const approvedShipments = (shipments || []).filter(s => s.status !== 'draft' && s.status !== 'em_aberto');
+                      const approvedShipments = (shipments || []).filter(s => s.status !== 'draft' && s.status !== 'em_aberto' && s.status !== 'cancelado');
                       const openBalance = approvedShipments
                         .filter(s => s.payment_status !== 'pago')
                         .reduce((acc, s) => acc + (s.final_freight_price || 0), 0);

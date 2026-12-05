@@ -22,14 +22,16 @@ function generateShipmentCode() {
 
 function getStatusLabel(status) {
   const map = {
-    em_aberto: 'Em aberto (Recebido / Aguardando conferência)',
+    em_aberto: 'Em aberto',
     quoted: 'Em aberto',
-    separacao: 'Em separação',
-    em_preparacao: 'Em separação',
-    a_caminho: 'A caminho (Despachado)',
-    dispatched: 'A caminho (Despachado)',
+    separacao: 'Em preparação',
+    em_preparacao: 'Em preparação',
+    a_caminho: 'Em transporte',
+    dispatched: 'Em transporte',
     entregue: 'Entregue',
-    delivered: 'Entregue'
+    delivered: 'Entregue',
+    devolvido: 'Devolvido ao remetente',
+    cancelado: 'Cancelado'
   };
   return map[status] || status || 'Em aberto';
 }
