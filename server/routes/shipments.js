@@ -4,6 +4,8 @@ const db = require('../database');
 const { calculatePackages } = require('../services/packagingEngine');
 const { quoteFreight, calculateFinalFreightPrice } = require('../services/freightService');
 const { dispatchClientWebhook } = require('./integrations');
+const { emitShipmentNfeAuto } = require('./bling');
+const { getBlingConfig } = require('../services/blingService');
 const {
   getMelhorEnvioConfig,
   validateSenderConfig,
@@ -588,7 +590,8 @@ router.post('/melhor-envio/cart', async (req, res) => {
     non_commercial,
     invoice_key = '',
     unitary_value = 10.0,
-    force_resend = false
+    force_resend = false,
+    auto_emit_nfe
   } = req.body || {};
 
   const ids = Array.isArray(shipment_ids)
@@ -606,7 +609,21 @@ router.post('/melhor-envio/cart', async (req, res) => {
       return res.status(400).json({ error: senderValidationError });
     }
 
-    const useNonCommercial = non_commercial !== undefined ? Boolean(non_commercial) : config.nonCommercial;
+    const blingCfg = await getBlingConfig();
+    const blingReady = Boolean(blingCfg && blingCfg.isConnected && blingCfg.naturezaOperacaoId);
+    const shouldAutoEmitNfe = auto_emit_nfe !== undefined
+      ? Boolean(auto_emit_nfe)
+      : Boolean(blingReady && blingCfg.autoEmitBeforeMeCart);
+
+    if (shouldAutoEmitNfe && !blingReady) {
+      return res.status(400).json({
+        error: 'Emissão automática de NF-e está marcada, mas o Bling não está conectado ou sem Natureza de Operação configurada em Configurações.'
+      });
+    }
+
+    const useNonCommercial = shouldAutoEmitNfe
+      ? false
+      : (non_commercial !== undefined ? Boolean(non_commercial) : config.nonCommercial);
     const effectiveServiceId = service_id || config.defaultServiceId || 'auto';
     const parsedUnitVal = parseFloat(unitary_value);
     const effectiveUnitVal = (!isNaN(parsedUnitVal) && parsedUnitVal >= 1) ? parsedUnitVal : (config.defaultDeclaredUnitValue || 10.0);
@@ -648,9 +665,11 @@ router.post('/melhor-envio/cart', async (req, res) => {
     let sent = 0;
     let skipped = 0;
     let failed = 0;
+    let nfEmitted = 0;
+    let nfReused = 0;
 
-    // Processar com concorrência controlada (3 por vez) para rapidez sem sobrecarregar o Melhor Envio
-    const CONCURRENCY = 3;
+    // Quando emissão automática Bling está ativa, roda 1 por vez para respeitar limite de 3 req/seg do Bling
+    const CONCURRENCY = shouldAutoEmitNfe ? 1 : 3;
     for (let i = 0; i < shipments.length; i += CONCURRENCY) {
       const slice = shipments.slice(i, i + CONCURRENCY);
       const sliceRes = await Promise.all(slice.map(async (s) => {
@@ -661,14 +680,49 @@ router.post('/melhor-envio/cart', async (req, res) => {
             code: s.code,
             status: 'skipped',
             order_id: s.melhor_envio_order_id,
+            nf_number: s.nf_number || '',
+            nf_key: s.nf_key || '',
+            nf_url: s.nf_url || '',
             message: 'Já enviada anteriormente ao Melhor Envio.'
           };
         }
 
         try {
-          const effectiveInvoiceKey = (invoice_key && String(invoice_key).replace(/\D/g, '').length === 44)
+          let effectiveInvoiceKey = (invoice_key && String(invoice_key).replace(/\D/g, '').length === 44)
             ? String(invoice_key).replace(/\D/g, '')
             : (s.nf_key && String(s.nf_key).replace(/\D/g, '').length === 44 ? String(s.nf_key).replace(/\D/g, '') : '');
+          let nfNumber = s.nf_number || '';
+          let nfUrl = s.nf_url || '';
+          let nfAutoEmitted = false;
+
+          // Emissão automática de NF-e no Bling ANTES de enviar ao Carrinho do Melhor Envio
+          if (shouldAutoEmitNfe && effectiveInvoiceKey.length !== 44) {
+            const nfRes = await emitShipmentNfeAuto(s.id, { unitaryFallbackValue: effectiveUnitVal });
+            if (!nfRes.ok || !nfRes.nf_key || String(nfRes.nf_key).replace(/\D/g, '').length !== 44) {
+              const errMsg = `NF-e não emitida: ${nfRes.error || 'Não foi possível obter a chave de 44 dígitos no Bling.'}`;
+              await dbRunAsync(
+                `UPDATE shipments SET melhor_envio_error = ? WHERE id = ?`,
+                [errMsg.slice(0, 500), s.id]
+              );
+              failed += 1;
+              return {
+                id: s.id,
+                code: s.code,
+                status: 'error',
+                error: errMsg
+              };
+            }
+            effectiveInvoiceKey = String(nfRes.nf_key).replace(/\D/g, '');
+            nfNumber = nfRes.nf_number || '';
+            nfUrl = nfRes.nf_url || '';
+            if (nfRes.reused) nfReused += 1;
+            else {
+              nfEmitted += 1;
+              nfAutoEmitted = true;
+            }
+          } else if (shouldAutoEmitNfe && effectiveInvoiceKey.length === 44) {
+            nfReused += 1;
+          }
 
           const meRes = await addShipmentToCart({
             shipment: s,
@@ -738,7 +792,11 @@ router.post('/melhor-envio/cart', async (req, res) => {
             protocol: meRes.protocol,
             price: meRes.price,
             final_freight_price: calcPrice ? calcPrice.final_price : s.final_freight_price,
-            service_id: meRes.service_id
+            service_id: meRes.service_id,
+            nf_number: nfNumber,
+            nf_key: effectiveInvoiceKey,
+            nf_url: nfUrl,
+            nf_auto_emitted: nfAutoEmitted
           };
         } catch (meErr) {
           const errMsg = meErr.message || 'Falha ao enviar para o carrinho Melhor Envio.';
@@ -756,6 +814,9 @@ router.post('/melhor-envio/cart', async (req, res) => {
         }
       }));
       results.push(...sliceRes);
+      if (shouldAutoEmitNfe && i + CONCURRENCY < shipments.length) {
+        await new Promise(resolve => setTimeout(resolve, 350));
+      }
     }
 
     res.json({
@@ -765,6 +826,8 @@ router.post('/melhor-envio/cart', async (req, res) => {
       sent,
       skipped,
       failed,
+      nf_emitted: nfEmitted,
+      nf_reused: nfReused,
       results
     });
   } catch (err) {

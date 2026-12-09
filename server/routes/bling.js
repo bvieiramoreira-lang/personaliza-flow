@@ -88,7 +88,8 @@ router.get('/config', requireAdmin, async (req, res) => {
       default_unit_value: cfg.defaultUnitValue,
       default_origin: cfg.defaultOrigin,
       default_obs: cfg.defaultObs,
-      default_frete_por_conta: cfg.defaultFretePorConta
+      default_frete_por_conta: cfg.defaultFretePorConta,
+      auto_emit_before_me_cart: cfg.autoEmitBeforeMeCart
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Erro ao carregar configurações do Bling.' });
@@ -134,6 +135,10 @@ router.put('/config', requireAdmin, async (req, res) => {
     if (body.default_frete_por_conta !== undefined) {
       const parsedFr = parseInt(body.default_frete_por_conta, 10);
       updates.bling_default_frete_por_conta = [0, 1, 2, 3, 4, 9].includes(parsedFr) ? String(parsedFr) : '0';
+    }
+    if (body.auto_emit_before_me_cart !== undefined) {
+      const val = (body.auto_emit_before_me_cart === false || body.auto_emit_before_me_cart === 0 || body.auto_emit_before_me_cart === '0') ? '0' : '1';
+      updates.bling_auto_emit_before_me_cart = val;
     }
 
     await saveSettingsEntries(updates);
@@ -750,4 +755,273 @@ router.post('/shipments/:id/sync', requireAdmin, async (req, res) => {
   }
 });
 
+function sleepMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Helper idempotente para emissão automática de NF-e de Remessa de Brinde (ex: antes do Carrinho Melhor Envio)
+async function emitShipmentNfeAuto(shipmentId, options = {}) {
+  const cfg = await getBlingConfig();
+  if (!cfg.isConnected) {
+    return { ok: false, error: 'Bling não conectado. Conecte em Configurações → Bling.' };
+  }
+  if (!cfg.naturezaOperacaoId) {
+    return { ok: false, error: 'Natureza de Operação padrão (Remessa de Brinde) não configurada em Configurações → Bling.' };
+  }
+
+  const shipment = await dbGetAsync(
+    `SELECT s.*,
+            c.name AS client_name,
+            c.cnpj_cpf AS client_cnpj_cpf,
+            c.phone AS client_phone,
+            c.email AS client_email
+     FROM shipments s
+     LEFT JOIN clients c ON s.client_id = c.id
+     WHERE s.id = ?`,
+    [shipmentId]
+  );
+
+  if (!shipment) {
+    return { ok: false, error: 'Remessa não encontrada.' };
+  }
+
+  const existingKey = onlyDigits(shipment.nf_key || '');
+  const existingStatus = String(shipment.nf_status || '').toLowerCase();
+  if (existingKey.length === 44 && existingStatus === 'autorizada') {
+    return {
+      ok: true,
+      reused: true,
+      bling_nfe_id: shipment.bling_nfe_id,
+      nf_number: shipment.nf_number || '',
+      nf_key: existingKey,
+      nf_url: shipment.nf_url || '',
+      nf_xml_url: shipment.nf_xml_url || '',
+      nf_status: 'autorizada'
+    };
+  }
+
+  // Se já existe uma NF pendente/processando no Bling, tenta sincronizar / retransmitir antes de criar outra
+  if (shipment.bling_nfe_id && ['pendente', 'processando'].includes(existingStatus)) {
+    try {
+      let details = await getNfeDetails(shipment.bling_nfe_id);
+      if (details.status === 'pendente') {
+        try {
+          await sendNfeToSefaz(shipment.bling_nfe_id);
+          await sleepMs(1200);
+          details = await getNfeDetails(shipment.bling_nfe_id);
+        } catch (sErr) {
+          await dbRunAsync(`UPDATE shipments SET nf_error = ? WHERE id = ?`, [String(sErr.message).slice(0, 600), shipmentId]);
+          return { ok: false, error: `NF-e #${details.numero || shipment.bling_nfe_id}: ${sErr.message}` };
+        }
+      }
+      const keyDigits = onlyDigits(details.chaveAcesso || '');
+      await dbRunAsync(
+        `UPDATE shipments
+         SET nf_number = COALESCE(NULLIF(?, ''), nf_number),
+             nf_serie = COALESCE(NULLIF(?, ''), nf_serie),
+             nf_key = COALESCE(NULLIF(?, ''), nf_key),
+             nf_url = COALESCE(NULLIF(?, ''), nf_url),
+             nf_xml_url = COALESCE(NULLIF(?, ''), nf_xml_url),
+             nf_status = ?,
+             nf_error = CASE WHEN ? = 'autorizada' THEN NULL ELSE nf_error END
+         WHERE id = ?`,
+        [details.numero || '', details.serie || '', keyDigits || '', details.linkDanfe || '', details.linkXml || '', details.status, details.status, shipmentId]
+      );
+      if (keyDigits.length === 44 && details.status === 'autorizada') {
+        return {
+          ok: true,
+          reused: true,
+          bling_nfe_id: shipment.bling_nfe_id,
+          nf_number: details.numero || shipment.nf_number || '',
+          nf_key: keyDigits,
+          nf_url: details.linkDanfe || shipment.nf_url || '',
+          nf_xml_url: details.linkXml || shipment.nf_xml_url || '',
+          nf_status: 'autorizada'
+        };
+      }
+    } catch (_) {
+      // Se falhar consulta da nota antiga, segue para validação/nova tentativa se rejeitada
+    }
+  }
+
+  const docDigits = onlyDigits(shipment.recipient_document || shipment.client_cnpj_cpf || '');
+  if (docDigits.length !== 11 && docDigits.length !== 14) {
+    const msg = 'CPF/CNPJ do destinatário ausente ou inválido para emitir NF-e (corrija clicando em "Emitir NF").';
+    await dbRunAsync(`UPDATE shipments SET nf_error = ? WHERE id = ?`, [msg, shipmentId]);
+    return { ok: false, error: msg };
+  }
+
+  const cepDigits = onlyDigits(shipment.dest_cep || '');
+  if (cepDigits.length !== 8 || !shipment.dest_address || !shipment.dest_city || !shipment.dest_state) {
+    const msg = 'Endereço de destino incompleto para emitir NF-e (CEP, rua, cidade e UF são obrigatórios).';
+    await dbRunAsync(`UPDATE shipments SET nf_error = ? WHERE id = ?`, [msg, shipmentId]);
+    return { ok: false, error: msg };
+  }
+
+  const items = await dbAllAsync(
+    `SELECT si.*,
+            p.code AS product_code,
+            p.name AS product_name,
+            p.unit_measure,
+            p.ncm,
+            p.fiscal_unit_value,
+            p.fiscal_origin
+     FROM shipment_items si
+     LEFT JOIN products p ON si.product_id = p.id
+     WHERE si.shipment_id = ?`,
+    [shipmentId]
+  );
+
+  if (!items || items.length === 0) {
+    const msg = 'Remessa sem itens cadastrados para gerar NF-e.';
+    await dbRunAsync(`UPDATE shipments SET nf_error = ? WHERE id = ?`, [msg, shipmentId]);
+    return { ok: false, error: msg };
+  }
+
+  const defaultNcmDigits = onlyDigits(cfg.defaultNcm || '39269090');
+  const fallbackNcm = defaultNcmDigits.length === 8 ? formatNcm(defaultNcmDigits) : '3926.90.90';
+  const fallbackUnitVal = (options.unitaryFallbackValue && Number(options.unitaryFallbackValue) > 0)
+    ? Number(options.unitaryFallbackValue)
+    : (cfg.defaultUnitValue || 10.0);
+
+  const mappedItems = items.map(it => {
+    const prodNcmDigits = onlyDigits(it.ncm || '');
+    const prodUnitVal = parseFloat(it.fiscal_unit_value);
+    const prodOrig = parseInt(it.fiscal_origin, 10);
+    return {
+      sku: it.product_code || `PROD-${it.product_id}`,
+      name: it.product_name || 'Brinde Personalizado',
+      unit: (it.unit_measure || 'UN').toUpperCase(),
+      quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
+      ncm: prodNcmDigits.length === 8 ? formatNcm(prodNcmDigits) : fallbackNcm,
+      unit_value: (!isNaN(prodUnitVal) && prodUnitVal > 0) ? prodUnitVal : fallbackUnitVal,
+      origin: (!isNaN(prodOrig) && prodOrig >= 0 && prodOrig <= 8) ? prodOrig : cfg.defaultOrigin
+    };
+  });
+
+  const obsParts = [];
+  if (cfg.defaultObs) obsParts.push(cfg.defaultObs);
+  if (shipment.code) obsParts.push(`Ref. Remessa Flow: ${shipment.code}`);
+  if (shipment.external_order_id) obsParts.push(`Pedido Externo: ${shipment.external_order_id}`);
+
+  const nfePayload = buildNfePayload({
+    naturezaOperacaoId: cfg.naturezaOperacaoId,
+    recipient: {
+      name: shipment.recipient_name || 'Destinatário',
+      document: docDigits,
+      indicadorIe: 9,
+      ie: '',
+      phone: onlyDigits(shipment.recipient_phone || shipment.client_phone || ''),
+      email: shipment.recipient_email || shipment.client_email || ''
+    },
+    address: {
+      cep: cepDigits,
+      street: shipment.dest_address,
+      number: shipment.dest_number || 'S/N',
+      complement: shipment.dest_complement || '',
+      neighborhood: shipment.dest_neighborhood || 'Centro',
+      city: shipment.dest_city,
+      state: shipment.dest_state
+    },
+    items: mappedItems,
+    transport: {
+      fretePorConta: cfg.defaultFretePorConta,
+      carrierName: shipment.selected_carrier || '',
+      totalVolumes: shipment.total_volumes || 1,
+      totalWeight: shipment.total_weight || 0.3
+    },
+    observations: obsParts.join(' | ')
+  });
+
+  try {
+    const created = await createNfeInBling(nfePayload);
+    const blingNfeId = created.id;
+    if (!blingNfeId) {
+      throw new Error('O Bling não retornou o ID da NF-e criada.');
+    }
+
+    let sendError = null;
+    try {
+      await sendNfeToSefaz(blingNfeId);
+    } catch (sErr) {
+      sendError = sErr.message || 'Erro ao transmitir NF-e para a SEFAZ.';
+    }
+
+    let details = created;
+    try {
+      details = await getNfeDetails(blingNfeId);
+      if ((!onlyDigits(details.chaveAcesso) || !details.linkDanfe) && !sendError) {
+        await sleepMs(1300);
+        details = await getNfeDetails(blingNfeId);
+      }
+    } catch (_) {}
+
+    const keyDigits = onlyDigits(details.chaveAcesso || '');
+    const effectiveStatus = sendError && details.status !== 'autorizada'
+      ? (details.status === 'rejeitada' ? 'rejeitada' : 'pendente')
+      : details.status;
+
+    await dbRunAsync(
+      `UPDATE shipments
+       SET bling_nfe_id = ?,
+           nf_number = ?,
+           nf_serie = ?,
+           nf_key = ?,
+           nf_url = COALESCE(NULLIF(?, ''), nf_url),
+           nf_xml_url = COALESCE(NULLIF(?, ''), nf_xml_url),
+           nf_status = ?,
+           nf_error = ?,
+           nf_issued_at = COALESCE(nf_issued_at, CURRENT_TIMESTAMP)
+       WHERE id = ?`,
+      [
+        blingNfeId,
+        details.numero || created.numero || null,
+        details.serie || created.serie || null,
+        keyDigits.length === 44 ? keyDigits : (details.chaveAcesso || null),
+        details.linkDanfe || '',
+        details.linkXml || '',
+        effectiveStatus,
+        sendError ? sendError.slice(0, 600) : null,
+        shipmentId
+      ]
+    );
+
+    if (sendError && effectiveStatus !== 'autorizada') {
+      return {
+        ok: false,
+        bling_nfe_id: blingNfeId,
+        nf_number: details.numero || created.numero || '',
+        nf_status: effectiveStatus,
+        error: `NF-e #${details.numero || blingNfeId} criada no Bling, mas a SEFAZ retornou erro: ${sendError}`
+      };
+    }
+
+    if (keyDigits.length !== 44) {
+      return {
+        ok: false,
+        bling_nfe_id: blingNfeId,
+        nf_number: details.numero || created.numero || '',
+        nf_status: effectiveStatus,
+        error: `NF-e #${details.numero || blingNfeId} enviada (${details.statusLabel}), aguardando retorno da chave de 44 dígitos pela SEFAZ. Clique em "Atualizar Status NF" e tente reenviar ao Carrinho ME.`
+      };
+    }
+
+    return {
+      ok: true,
+      reused: false,
+      bling_nfe_id: blingNfeId,
+      nf_number: details.numero || created.numero || '',
+      nf_key: keyDigits,
+      nf_url: details.linkDanfe || '',
+      nf_xml_url: details.linkXml || '',
+      nf_status: effectiveStatus
+    };
+  } catch (err) {
+    const errMsg = err.message || 'Erro ao emitir NF-e automática no Bling.';
+    await dbRunAsync(`UPDATE shipments SET nf_error = ? WHERE id = ?`, [errMsg.slice(0, 600), shipmentId]).catch(() => {});
+    return { ok: false, error: errMsg };
+  }
+}
+
 module.exports = router;
+module.exports.emitShipmentNfeAuto = emitShipmentNfeAuto;

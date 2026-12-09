@@ -27,6 +27,7 @@ const BLING_SETTING_KEYS = [
   'bling_default_origin',
   'bling_default_obs',
   'bling_default_frete_por_conta',
+  'bling_auto_emit_before_me_cart',
   'bling_connected_at'
 ];
 
@@ -124,7 +125,8 @@ function getBlingConfig() {
           defaultUnitValue: (!isNaN(parsedUnitVal) && parsedUnitVal > 0) ? parsedUnitVal : 10.0,
           defaultOrigin: (!isNaN(parsedOrigin) && parsedOrigin >= 0 && parsedOrigin <= 8) ? parsedOrigin : 0,
           defaultObs: (map.bling_default_obs || 'Remessa de brindes promocionais sem valor comercial.').trim(),
-          defaultFretePorConta: (!isNaN(parsedFrete) && [0, 1, 2, 3, 4, 9].includes(parsedFrete)) ? parsedFrete : 0
+          defaultFretePorConta: (!isNaN(parsedFrete) && [0, 1, 2, 3, 4, 9].includes(parsedFrete)) ? parsedFrete : 0,
+          autoEmitBeforeMeCart: map.bling_auto_emit_before_me_cart === undefined ? true : map.bling_auto_emit_before_me_cart !== '0'
         });
       }
     );

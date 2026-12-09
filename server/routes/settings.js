@@ -8,6 +8,7 @@ const {
   getBalance,
   listServices
 } = require('../services/melhorEnvioService');
+const { getBlingConfig } = require('../services/blingService');
 
 function maskSecretToken(token) {
   if (!token || token.length < 20) return '';
@@ -133,6 +134,14 @@ router.get('/melhor-envio/account', async (req, res) => {
 
   try {
     const config = await getMelhorEnvioConfig();
+    const blingCfg = await getBlingConfig();
+    const blingReady = Boolean(blingCfg && blingCfg.isConnected && blingCfg.naturezaOperacaoId);
+    const blingMeta = {
+      bling_connected: Boolean(blingCfg && blingCfg.isConnected),
+      bling_ready: blingReady,
+      bling_natureza_label: (blingCfg && blingCfg.naturezaOperacaoLabel) || '',
+      bling_auto_emit_before_me_cart: Boolean(blingReady && blingCfg.autoEmitBeforeMeCart)
+    };
     const senderError = validateSenderConfig(config);
     const services = await listServices(config);
 
@@ -145,6 +154,7 @@ router.get('/melhor-envio/account', async (req, res) => {
         services,
         sender_ready: !senderError,
         sender_warning: senderError,
+        ...blingMeta,
         error: 'Token do Melhor Envio não configurado.'
       });
     }
@@ -161,7 +171,8 @@ router.get('/melhor-envio/account', async (req, res) => {
         default_declared_unit_value: config.defaultDeclaredUnitValue,
         non_commercial: config.nonCommercial,
         sender_ready: !senderError,
-        sender_warning: senderError
+        sender_warning: senderError,
+        ...blingMeta
       });
     } catch (balErr) {
       return res.json({
@@ -175,6 +186,7 @@ router.get('/melhor-envio/account', async (req, res) => {
         non_commercial: config.nonCommercial,
         sender_ready: !senderError,
         sender_warning: senderError,
+        ...blingMeta,
         error: balErr.message
       });
     }

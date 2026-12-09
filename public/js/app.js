@@ -2342,6 +2342,25 @@ function refreshMeBatchSelectionCounts() {
   if (elLnk) elLnk.textContent = String(linked);
 }
 
+function toggleMeBatchAutoNfe() {
+  const autoChk = document.getElementById('me-batch-auto-emit-nfe');
+  const nonCommChk = document.getElementById('me-batch-non-commercial');
+  const invWrap = document.getElementById('me-batch-invoice-wrap');
+  const isAuto = Boolean(autoChk && autoChk.checked);
+  if (nonCommChk) {
+    if (isAuto) {
+      nonCommChk.checked = false;
+      nonCommChk.disabled = true;
+    } else {
+      nonCommChk.disabled = false;
+    }
+  }
+  if (invWrap) {
+    invWrap.style.display = (!isAuto && nonCommChk && !nonCommChk.checked) ? 'block' : 'none';
+  }
+}
+window.toggleMeBatchAutoNfe = toggleMeBatchAutoNfe;
+
 async function openMelhorEnvioBatchModal(focusMode = 'cart') {
   if (currentRole !== 'admin') return showToast('Acesso restrito ao administrador.', 'warning');
   const ids = Array.from(window.selectedShipmentIds);
@@ -2391,6 +2410,32 @@ async function openMelhorEnvioBatchModal(focusMode = 'cart') {
     if (nonCommChk && acc.non_commercial !== undefined) {
       nonCommChk.checked = Boolean(acc.non_commercial);
       toggleMeBatchInvoiceInput();
+    }
+
+    const autoNfeChk = document.getElementById('me-batch-auto-emit-nfe');
+    const autoNfeHint = document.getElementById('me-batch-auto-nfe-hint');
+    const autoNfeBox = document.getElementById('me-batch-auto-nfe-box');
+    if (autoNfeChk) {
+      if (acc.bling_ready) {
+        autoNfeChk.disabled = false;
+        autoNfeChk.checked = Boolean(acc.bling_auto_emit_before_me_cart);
+        if (autoNfeHint) {
+          autoNfeHint.textContent = `Bling ativo (${acc.bling_natureza_label || 'Remessa de Brinde'}) — emite a NF-e, anexa a chave de 44 dígitos na etiqueta e libera o DANFE (PDF).`;
+        }
+        if (autoNfeBox) {
+          autoNfeBox.style.opacity = '1';
+        }
+      } else {
+        autoNfeChk.checked = false;
+        autoNfeChk.disabled = true;
+        if (autoNfeHint) {
+          autoNfeHint.textContent = 'Conecte o Bling e selecione a Natureza de Operação em Configurações → Bling para ativar a emissão automática.';
+        }
+        if (autoNfeBox) {
+          autoNfeBox.style.opacity = '0.7';
+        }
+      }
+      toggleMeBatchAutoNfe();
     }
 
     const unitValInput = document.getElementById('me-batch-unit-value');
@@ -2443,13 +2488,14 @@ async function runMelhorEnvioSendToCart() {
   if (ids.length === 0) return showToast('Nenhuma remessa selecionada.', 'warning');
 
   const serviceId = document.getElementById('me-batch-service-select')?.value || 'auto';
-  const nonCommercial = document.getElementById('me-batch-non-commercial')?.checked !== false;
+  const autoEmitNfe = Boolean(document.getElementById('me-batch-auto-emit-nfe')?.checked);
+  const nonCommercial = autoEmitNfe ? false : (document.getElementById('me-batch-non-commercial')?.checked !== false);
   const invoiceKey = (document.getElementById('me-batch-invoice-key')?.value || '').replace(/\D/g, '');
   const unitaryValue = parseFloat(document.getElementById('me-batch-unit-value')?.value) || 10.0;
   const forceResend = Boolean(document.getElementById('me-batch-force-resend')?.checked);
 
-  if (!nonCommercial && invoiceKey.length !== 44) {
-    return showToast('Informe uma Chave NF-e válida de 44 dígitos ou marque "Declaração de Conteúdo".', 'warning');
+  if (!autoEmitNfe && !nonCommercial && invoiceKey.length !== 44) {
+    return showToast('Informe uma Chave NF-e válida de 44 dígitos, ative a emissão automática Bling ou marque "Declaração de Conteúdo".', 'warning');
   }
 
   meBatchIsRunning = true;
@@ -2466,12 +2512,15 @@ async function runMelhorEnvioSendToCart() {
   if (progressBox) progressBox.style.display = 'block';
   if (resultBox) { resultBox.style.display = 'none'; resultBox.innerHTML = ''; }
 
-  const CHUNK_SIZE = 15;
+  const CHUNK_SIZE = autoEmitNfe ? 5 : 15;
   let processed = 0;
   let totalSent = 0;
   let totalSkipped = 0;
   let totalFailed = 0;
+  let totalNfEmitted = 0;
+  let totalNfReused = 0;
   const failedItems = [];
+  const danfeItems = [];
   let cartUrl = 'https://melhorenvio.com.br/carrinho';
   let fatalError = null;
 
@@ -2481,7 +2530,9 @@ async function runMelhorEnvioSendToCart() {
       const chunk = ids.slice(i, i + CHUNK_SIZE);
 
       if (progressText) {
-        progressText.textContent = `Enviando bloco ${Math.floor(i / CHUNK_SIZE) + 1} de ${Math.ceil(ids.length / CHUNK_SIZE)} (${processed}/${ids.length})...`;
+        progressText.textContent = autoEmitNfe
+          ? `Emitindo NF-e no Bling e enviando bloco ${Math.floor(i / CHUNK_SIZE) + 1} de ${Math.ceil(ids.length / CHUNK_SIZE)} (${processed}/${ids.length})...`
+          : `Enviando bloco ${Math.floor(i / CHUNK_SIZE) + 1} de ${Math.ceil(ids.length / CHUNK_SIZE)} (${processed}/${ids.length})...`;
       }
 
       const res = await fetch('/api/shipments/melhor-envio/cart', {
@@ -2493,7 +2544,8 @@ async function runMelhorEnvioSendToCart() {
           non_commercial: nonCommercial,
           invoice_key: invoiceKey,
           unitary_value: unitaryValue,
-          force_resend: forceResend
+          force_resend: forceResend,
+          auto_emit_nfe: autoEmitNfe
         })
       });
 
@@ -2507,17 +2559,23 @@ async function runMelhorEnvioSendToCart() {
       totalSent += Number(data.sent || 0);
       totalSkipped += Number(data.skipped || 0);
       totalFailed += Number(data.failed || 0);
+      totalNfEmitted += Number(data.nf_emitted || 0);
+      totalNfReused += Number(data.nf_reused || 0);
       processed += chunk.length;
 
       if (Array.isArray(data.results)) {
         data.results.filter(r => r.status === 'error').forEach(r => failedItems.push(r));
+        data.results.filter(r => r.nf_url).forEach(r => danfeItems.push({ code: r.code, nf_number: r.nf_number, nf_url: r.nf_url }));
       }
 
       const pct = Math.min(100, Math.round((processed / ids.length) * 100));
       if (progressBar) progressBar.style.width = `${pct}%`;
       if (progressPct) progressPct.textContent = `${pct}%`;
       if (progressStats) {
-        progressStats.innerHTML = `Enviadas ao carrinho: <strong style="color:#15803d;">${totalSent}</strong> &nbsp;|&nbsp; Já estavam no ME: <strong>${totalSkipped}</strong> &nbsp;|&nbsp; Falhas: <strong style="color:#dc2626;">${totalFailed}</strong>`;
+        const nfStatsPart = autoEmitNfe
+          ? `NFs emitidas: <strong style="color:#59338f;">${totalNfEmitted}</strong>${totalNfReused > 0 ? ` (${totalNfReused} reaproveitadas)` : ''} &nbsp;|&nbsp; `
+          : '';
+        progressStats.innerHTML = `${nfStatsPart}Enviadas ao carrinho: <strong style="color:#15803d;">${totalSent}</strong> &nbsp;|&nbsp; Já estavam no ME: <strong>${totalSkipped}</strong> &nbsp;|&nbsp; Falhas: <strong style="color:#dc2626;">${totalFailed}</strong>`;
       }
     }
 
@@ -2544,10 +2602,25 @@ async function runMelhorEnvioSendToCart() {
           </details>
         ` : '';
 
+        const danfeListHtml = danfeItems.length > 0 ? `
+          <div style="margin-top:0.65rem; background:#ffffff; border:1px solid #c4b5fd; border-radius:8px; padding:0.6rem 0.75rem;">
+            <div style="font-size:0.78rem; font-weight:800; color:#59338f; margin-bottom:0.35rem;">
+              DANFEs (PDF) disponíveis para baixar (${danfeItems.length}):
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:0.4rem; max-height:110px; overflow-y:auto;">
+              ${danfeItems.map(d => `<a href="${escapeHtml(d.nf_url)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="background:#f5f3ff; border:1px solid #c4b5fd; color:#59338f; font-size:0.73rem; font-weight:700; text-decoration:none; padding:0.25rem 0.55rem;">${escapeHtml(d.code)}${d.nf_number ? ' (NF #' + escapeHtml(d.nf_number) + ')' : ''} ↗</a>`).join('')}
+            </div>
+          </div>
+        ` : '';
+
+        const nfSummaryText = autoEmitNfe
+          ? ` | ${totalNfEmitted} NF-e(s) emitida(s)${totalNfReused > 0 ? ` (+${totalNfReused} reaproveitada(s))` : ''}`
+          : '';
+
         resultBox.innerHTML = `
           <div style="background:#ecfdf5; border:1px solid #86efac; border-radius:8px; padding:0.85rem; font-size:0.82rem;">
             <div style="font-weight:800; color:#15803d; margin-bottom:0.35rem;">
-              ✓ Lote processado: ${totalSent} adicionada(s) ao Carrinho ME, ${totalSkipped} já vinculada(s), ${totalFailed} falha(s).
+              ✓ Lote processado: ${totalSent} adicionada(s) ao Carrinho ME${nfSummaryText}, ${totalSkipped} já vinculada(s), ${totalFailed} falha(s).
             </div>
             <div style="color:#334155; font-size:0.78rem; margin-bottom:0.6rem;">
               <strong>Plano A:</strong> abra o carrinho no site do Melhor Envio para pagar via Pix/Carteira e baixar o PDF único.<br>
@@ -2556,6 +2629,7 @@ async function runMelhorEnvioSendToCart() {
             <a href="${escapeHtml(cartUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="text-decoration:none; font-weight:700;">
               Abrir Carrinho no Melhor Envio agora ↗
             </a>
+            ${danfeListHtml}
             ${errorsListHtml}
           </div>
         `;
@@ -9571,6 +9645,8 @@ async function loadBlingSettings() {
     if (origSelect) origSelect.value = String(cfg.default_origin ?? 0);
     if (freteSelect) freteSelect.value = String(cfg.default_frete_por_conta ?? 0);
     if (obsInput) obsInput.value = cfg.default_obs || 'Remessa de brindes promocionais sem valor comercial.';
+    const autoEmitChk = document.getElementById('input-bling-auto-emit-me-cart');
+    if (autoEmitChk) autoEmitChk.checked = cfg.auto_emit_before_me_cart !== false;
 
     if (badge) {
       if (cfg.is_connected) {
@@ -9632,7 +9708,8 @@ async function saveBlingSettings(silent = false) {
     default_unit_value: parseFloat(document.getElementById('input-bling-default-unit-value')?.value) || 10,
     default_origin: parseInt(document.getElementById('select-bling-default-origin')?.value, 10) || 0,
     default_frete_por_conta: parseInt(document.getElementById('select-bling-default-frete')?.value, 10) || 0,
-    default_obs: (document.getElementById('input-bling-default-obs')?.value || '').trim()
+    default_obs: (document.getElementById('input-bling-default-obs')?.value || '').trim(),
+    auto_emit_before_me_cart: document.getElementById('input-bling-auto-emit-me-cart')?.checked !== false
   };
 
   try {
