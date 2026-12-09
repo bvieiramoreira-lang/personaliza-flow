@@ -1994,7 +1994,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
             </span>
             ` : ''}
             ${currentRole === 'admin' ? meBadgeHTML : ''}
-            ${currentRole === 'admin' ? nfBadgeHTML : ''}
+            ${(currentRole === 'admin' || hasAuthorizedNf) ? nfBadgeHTML : ''}
             ${(isCancelado && s.stock_restored) ? `<span style="font-size: 0.72rem; font-weight: 700; color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 0.18rem 0.55rem; border-radius: 6px;">Estoque estornado</span>` : ''}
           </div>
 
@@ -2026,7 +2026,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
               <!-- Botões de Ação Inline (Fundo branco normal) -->
               <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap; align-items: center;">
                 <button class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #cbd5e1; color: #334155;" onclick="openShipmentDetailModal(${s.id})">Ver Mais / Detalhes</button>
-                ${(s.nf_url && canCurrentUserSeeFinance()) ? `<a href="${escapeHtml(s.nf_url)}" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">${s.bling_nfe_id ? 'DANFE (PDF)' : 'Baixar NF'}</a>` : ''}
+                ${s.nf_url ? `<a href="${escapeHtml(s.nf_url)}" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">Visualizar / Baixar NF</a>` : ''}
                 ${(currentRole === 'admin' && !isCancelado) ? (
                   hasAuthorizedNf
                     ? `<button class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #f0f9ff; border: 1px solid #7dd3fc; color: #0369a1; font-weight: 700;" onclick="openBlingNfeModal(${s.id})">NF-e / Chave</button>`
@@ -2832,19 +2832,20 @@ async function openShipmentDetailModal(shipmentId) {
         Total de Volumes: <strong>${s.total_volumes} volume(s)</strong> | Peso Total: <strong>${(s.total_weight || 0).toFixed(3)} kg</strong>
       </div>
 
-      ${canCurrentUserSeeFinance() ? `
-      <!-- Seção de Nota Fiscal (NF) e Boleto em Ver Mais da Remessa -->
+      <!-- Seção de Nota Fiscal (sempre visível se emitida) e Boleto (somente com acesso financeiro) -->
+      ${(canCurrentUserSeeFinance() || s.nf_url || s.nf_number) ? `
       <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 0.9rem 1rem;">
         <div style="font-size: 0.78rem; font-weight: 800; text-transform: uppercase; color: #334155; margin-bottom: 0.45rem;">
-          Documentos Fiscais & Faturamento (NF / Boleto)
+          ${canCurrentUserSeeFinance() ? 'Documentos Fiscais & Faturamento (NF / Boleto)' : 'Nota Fiscal da Remessa (NF-e)'}
         </div>
-        ${(s.nf_url || s.boleto_url)
+        ${(s.nf_url || (canCurrentUserSeeFinance() && s.boleto_url))
           ? `<div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
                ${s.nf_number ? `<span style="font-size: 0.82rem; font-weight: 700; color: #0f172a;">Nº NF: ${escapeHtml(s.nf_number)}</span>` : ''}
-               ${s.nf_url ? `<a href="${escapeHtml(s.nf_url)}" download target="_blank" class="btn btn-sm" style="background: #16a34a; color: #ffffff; text-decoration: none; font-size: 0.78rem; font-weight: 700; padding: 0.4rem 0.85rem; border-radius: 6px;">Baixar Nota Fiscal (NF)</a>` : ''}
-               ${s.boleto_url ? `<a href="${escapeHtml(s.boleto_url)}" download target="_blank" class="btn btn-sm" style="background: #2563eb; color: #ffffff; text-decoration: none; font-size: 0.78rem; font-weight: 700; padding: 0.4rem 0.85rem; border-radius: 6px;">Baixar Boleto</a>` : ''}
-             </div>`
-          : `<div style="font-size: 0.82rem; color: #64748b;">Nenhuma Nota Fiscal ou Boleto anexado para esta remessa até o momento.</div>`
+               ${s.nf_url ? `<a href="${escapeHtml(s.nf_url)}" target="_blank" rel="noopener" class="btn btn-sm" style="background: #16a34a; color: #ffffff; text-decoration: none; font-size: 0.78rem; font-weight: 700; padding: 0.4rem 0.85rem; border-radius: 6px;">Visualizar / Baixar NF (PDF)</a>` : ''}
+               ${(canCurrentUserSeeFinance() && s.boleto_url) ? `<a href="${escapeHtml(s.boleto_url)}" download target="_blank" class="btn btn-sm" style="background: #2563eb; color: #ffffff; text-decoration: none; font-size: 0.78rem; font-weight: 700; padding: 0.4rem 0.85rem; border-radius: 6px;">Baixar Boleto</a>` : ''}
+             </div>
+             ${s.nf_key ? `<div style="margin-top: 0.5rem; font-size: 0.74rem; color: #475569;"><strong>Chave NF-e:</strong> <code style="background:#fff; border:1px solid #cbd5e1; padding:0.12rem 0.35rem; border-radius:4px; user-select:all;">${escapeHtml(s.nf_key)}</code></div>` : ''}`
+          : `<div style="font-size: 0.82rem; color: #64748b;">${canCurrentUserSeeFinance() ? 'Nenhuma Nota Fiscal ou Boleto anexado para esta remessa até o momento.' : 'Nota Fiscal ainda não emitida para esta remessa.'}</div>`
         }
       </div>
       ` : ''}
@@ -10297,3 +10298,4 @@ async function clearApprovedClientNfs() {
   }
 }
 window.clearApprovedClientNfs = clearApprovedClientNfs;
+
