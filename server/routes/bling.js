@@ -755,6 +755,104 @@ router.post('/shipments/:id/sync', requireAdmin, async (req, res) => {
   }
 });
 
+// 11. Limpar anexos/dados de NF errada nas remessas aprovadas de um cliente (pulando "em_aberto", "draft" e "cancelado")
+router.post('/shipments/clear-nf', requireAdmin, async (req, res) => {
+  const { client_id, shipment_ids, dry_run = false } = req.body || {};
+  const parsedClientId = client_id ? parseInt(client_id, 10) : null;
+  const ids = Array.isArray(shipment_ids)
+    ? [...new Set(shipment_ids.map(id => parseInt(id, 10)).filter(n => !isNaN(n) && n > 0))]
+    : [];
+
+  if (!parsedClientId && ids.length === 0) {
+    return res.status(400).json({ error: 'Selecione um cliente (ex: Banlek) ou remessas específicas antes de limpar as NFs.' });
+  }
+
+  try {
+    const hasNfSql = `(
+      (nf_url IS NOT NULL AND nf_url != '') OR
+      (nf_number IS NOT NULL AND nf_number != '') OR
+      (nf_key IS NOT NULL AND nf_key != '') OR
+      (bling_nfe_id IS NOT NULL AND bling_nfe_id != '') OR
+      (nf_status IS NOT NULL AND nf_status != '') OR
+      (nf_error IS NOT NULL AND nf_error != '')
+    )`;
+
+    let whereSql = `status NOT IN ('draft', 'em_aberto', 'cancelado') AND ${hasNfSql}`;
+    const params = [];
+
+    if (ids.length > 0) {
+      whereSql += ` AND id IN (${ids.map(() => '?').join(',')})`;
+      params.push(...ids);
+    } else {
+      whereSql += ` AND (client_id = ? OR parent_client_id = ?)`;
+      params.push(parsedClientId, parsedClientId);
+    }
+
+    const targets = await dbAllAsync(
+      `SELECT id, code, status, nf_number, nf_url FROM shipments WHERE ${whereSql} ORDER BY id DESC`,
+      params
+    );
+
+    // Contar quantas remessas em aberto/aprovação do mesmo escopo estão sendo preservadas
+    let openWhereSql = `status IN ('draft', 'em_aberto')`;
+    const openParams = [];
+    if (ids.length > 0) {
+      openWhereSql += ` AND id IN (${ids.map(() => '?').join(',')})`;
+      openParams.push(...ids);
+    } else {
+      openWhereSql += ` AND (client_id = ? OR parent_client_id = ?)`;
+      openParams.push(parsedClientId, parsedClientId);
+    }
+    const openRow = await dbGetAsync(`SELECT COUNT(*) AS cnt FROM shipments WHERE ${openWhereSql}`, openParams);
+    const skippedOpen = openRow ? Number(openRow.cnt || 0) : 0;
+
+    if (dry_run) {
+      return res.json({
+        success: true,
+        dry_run: true,
+        count: targets.length,
+        skipped_open: skippedOpen,
+        sample_codes: targets.slice(0, 8).map(t => t.code)
+      });
+    }
+
+    if (targets.length === 0) {
+      return res.json({
+        success: true,
+        cleared: 0,
+        skipped_open: skippedOpen,
+        message: 'Nenhuma remessa aprovada com NF anexada foi encontrada para limpar.'
+      });
+    }
+
+    const targetIds = targets.map(t => t.id);
+    const updateRes = await dbRunAsync(
+      `UPDATE shipments
+       SET nf_url = NULL,
+           nf_number = NULL,
+           nf_serie = NULL,
+           nf_key = NULL,
+           nf_xml_url = NULL,
+           nf_status = NULL,
+           bling_nfe_id = NULL,
+           nf_error = NULL,
+           nf_issued_at = NULL
+       WHERE id IN (${targetIds.map(() => '?').join(',')})`,
+      targetIds
+    );
+
+    res.json({
+      success: true,
+      cleared: updateRes.changes || targetIds.length,
+      skipped_open: skippedOpen,
+      message: `Anexos/dados de NF removidos de ${updateRes.changes || targetIds.length} remessa(s) aprovada(s) (${skippedOpen} em aprovação preservada(s)).`
+    });
+  } catch (err) {
+    console.error('Erro em POST /api/bling/shipments/clear-nf:', err);
+    res.status(500).json({ error: err.message || 'Erro ao limpar NFs das remessas.' });
+  }
+});
+
 function sleepMs(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }

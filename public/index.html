@@ -625,6 +625,9 @@
             <button type="button" id="btn-sync-me-tracking" class="btn btn-secondary btn-sm" onclick="syncMelhorEnvioTrackings()" title="Busca códigos de rastreio oficiais e ajusta o valor de cobrança pelo preço real da etiqueta no Melhor Envio + % + valor fixo" style="font-size: 0.78rem; padding: 0.4rem 0.75rem; background: #eff6ff; border: 1px solid #93c5fd; color: #1d4ed8; font-weight: 700;">
               Sincronizar Rastreios &amp; Valores (ME)
             </button>
+            <button type="button" id="btn-clear-approved-nfs" class="btn btn-secondary btn-sm" onclick="clearApprovedClientNfs()" title="Remove o anexo/dados de NF errada de todas as remessas aprovadas do cliente filtrado, pulando as que estão Em aberto (em aprovação) e canceladas" style="font-size: 0.78rem; padding: 0.4rem 0.75rem; background: #fffbeb; border: 1px solid #fcd34d; color: #b45309; font-weight: 700;">
+              Limpar NFs (Aprovadas)
+            </button>
           </div>
         </div>
 
@@ -3909,6 +3912,6 @@ Headers:
     </div>
   </div>
 
-  <script src="js/app.js?v=1803500009"></script>
+  <script src="js/app.js?v=1803500010"></script>
 </body>
 </html>

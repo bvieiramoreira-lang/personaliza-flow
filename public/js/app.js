@@ -10216,3 +10216,84 @@ async function syncBlingNfeStatus(shipmentId) {
   }
 }
 window.syncBlingNfeStatus = syncBlingNfeStatus;
+
+async function clearApprovedClientNfs() {
+  if (currentRole !== 'admin') {
+    if (typeof showToast === 'function') showToast('Acesso restrito ao administrador.', 'warning');
+    return;
+  }
+
+  const clientSelect = document.getElementById('filter-shipment-client');
+  const clientVal = clientSelect ? clientSelect.value : 'all';
+  const selectedIds = window.selectedShipmentIds ? Array.from(window.selectedShipmentIds) : [];
+
+  let payload = {};
+  let scopeLabel = '';
+
+  if (clientVal && clientVal !== 'all') {
+    payload = { client_id: parseInt(clientVal, 10) };
+    const optText = clientSelect.options[clientSelect.selectedIndex]?.textContent || 'Cliente selecionado';
+    scopeLabel = `do cliente "${optText.replace(/\s*\(\d+\)\s*$/, '').trim()}"`;
+  } else if (selectedIds.length > 0) {
+    payload = { shipment_ids: selectedIds };
+    scopeLabel = `dentre as ${selectedIds.length} remessa(s) selecionada(s)`;
+  } else {
+    const msg = 'Selecione primeiro o cliente (ex: Banlek) no filtro de clientes acima — ou marque as remessas desejadas — para limpar as NFs aprovadas.';
+    if (typeof showToast === 'function') showToast(msg, 'warning');
+    else alert(msg);
+    return;
+  }
+
+  const btn = document.getElementById('btn-clear-approved-nfs');
+  if (btn) btn.disabled = true;
+
+  try {
+    // 1. Pré-visualização segura (dry_run) para mostrar a quantidade exata antes de apagar
+    const previewRes = await fetch('/api/bling/shipments/clear-nf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, dry_run: true })
+    });
+    const preview = await previewRes.json();
+    if (!previewRes.ok) throw new Error(preview.error || 'Erro ao consultar remessas para limpeza.');
+
+    if (!preview.count || preview.count === 0) {
+      const msg = `Nenhuma remessa aprovada ${scopeLabel} possui NF anexada no momento (${preview.skipped_open || 0} em aberto/aprovação preservada(s)).`;
+      if (typeof showToast === 'function') showToast(msg, 'info');
+      else alert(msg);
+      return;
+    }
+
+    const sampleStr = Array.isArray(preview.sample_codes) && preview.sample_codes.length > 0
+      ? `\nExemplos: ${preview.sample_codes.join(', ')}${preview.count > preview.sample_codes.length ? '...' : ''}`
+      : '';
+
+    const confirmed = confirm(
+      `Encontradas ${preview.count} remessa(s) APROVADA(S) ${scopeLabel} com anexo/dados de NF.${sampleStr}\n\n` +
+      `• Pulando automaticamente: ${preview.skipped_open || 0} remessa(s) "Em aberto (em aprovação)" e todas as canceladas.\n` +
+      `• Mantém intactos: status, rastreio, etiquetas do Melhor Envio, valores e boletos.\n` +
+      `• Não emite nenhuma NF-e nova no Bling.\n\n` +
+      `Confirma limpar os anexos de NF dessas ${preview.count} remessa(s)?`
+    );
+    if (!confirmed) return;
+
+    // 2. Executar limpeza
+    const runRes = await fetch('/api/bling/shipments/clear-nf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, dry_run: false })
+    });
+    const runData = await runRes.json();
+    if (!runRes.ok) throw new Error(runData.error || 'Erro ao limpar NFs.');
+
+    if (typeof showToast === 'function') showToast(runData.message || 'NFs removidas com sucesso!', 'success');
+    if (typeof loadShipments === 'function') await loadShipments();
+    if (typeof loadBillingData === 'function') loadBillingData();
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+    else alert(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.clearApprovedClientNfs = clearApprovedClientNfs;
