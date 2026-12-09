@@ -6,6 +6,14 @@ const multer = require('multer');
 const xlsx = require('xlsx');
 const db = require('../database');
 
+// Bloqueia acesso às rotas financeiras quando o cliente não tem permissão can_access_finance
+router.use((req, res, next) => {
+  if (req.isClient && req.canAccessFinance === false) {
+    return res.status(403).json({ error: 'Acesso ao módulo financeiro desabilitado para esta conta.' });
+  }
+  next();
+});
+
 const ALLOWED_FISCAL_EXTS = new Set(['.pdf', '.xml', '.png', '.jpg', '.jpeg']);
 
 // Configuração do Multer para Upload de Notas Fiscais (NF) e Boletos (Protegido)

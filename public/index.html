@@ -968,6 +968,16 @@
                 <label for="client-phone">Telefone / WhatsApp</label>
                 <input type="text" id="client-phone" placeholder="(41) 99999-9999">
               </div>
+
+              <div class="form-group" style="grid-column: span 2; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.85rem 1rem;">
+                <label style="display: flex; align-items: flex-start; gap: 0.6rem; cursor: pointer; margin: 0;">
+                  <input type="checkbox" id="client-can-access-finance" checked style="width: 17px; height: 17px; margin-top: 2px; accent-color: #59338f;">
+                  <span>
+                    <strong style="display: block; color: #0f172a; font-size: 0.86rem;">Permitir acesso ao Financeiro & Valores (Carteira, NFs e Frete em R$)</strong>
+                    <small style="color: #64748b; font-size: 0.76rem;">Desmarque caso não queira que este cliente visualize a aba Financeiro, Carteira ou valores de frete no momento.</small>
+                  </span>
+                </label>
+              </div>
             </div>
 
             <div style="display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 2rem; border-top: 1px solid var(--border-color); padding-top: 1.25rem;">
@@ -1214,6 +1224,15 @@
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                     </button>
                   </div>
+                </div>
+                <div class="form-group" style="grid-column: span 2; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.85rem 1rem;">
+                  <label style="display: flex; align-items: flex-start; gap: 0.6rem; cursor: pointer; margin: 0;">
+                    <input type="checkbox" id="edit-client-can-access-finance" checked style="width: 17px; height: 17px; margin-top: 2px; accent-color: #59338f;">
+                    <span>
+                      <strong style="display: block; color: #0f172a; font-size: 0.86rem;">Permitir acesso ao Financeiro & Valores (Carteira, NFs e Frete em R$)</strong>
+                      <small style="color: #64748b; font-size: 0.76rem;">Desmarque para ocultar o menu Financeiro (Carteira e Notas Fiscais), sinos de cobrança e valores de frete em R$ para este cliente.</small>
+                    </span>
+                  </label>
                 </div>
               </div>
               <div style="margin-top: 1.5rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
@@ -3870,6 +3889,6 @@ Headers:
     </div>
   </div>
 
-  <script src="js/app.js?v=1803500007"></script>
+  <script src="js/app.js?v=1803500008"></script>
 </body>
 </html>

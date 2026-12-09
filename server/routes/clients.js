@@ -14,7 +14,7 @@ router.get('/', (req, res) => {
   const query = `
     SELECT 
       c.id, c.name, c.email, c.cnpj_cpf, c.phone, c.role, c.status, c.created_at,
-      c.parent_client_id, c.branch_number, c.can_access_flow, c.can_access_store,
+      c.parent_client_id, c.branch_number, c.can_access_flow, c.can_access_store, c.can_access_finance,
       c.cep, c.address, c.address_number, c.complement, c.neighborhood, c.city, c.state,
       (SELECT p.name FROM clients p WHERE p.id = c.parent_client_id) as parent_name,
       (SELECT COUNT(*) FROM clients b WHERE b.parent_client_id = c.id) as total_branches,
@@ -371,7 +371,7 @@ router.get('/:id', (req, res) => {
 
   db.get(
     `SELECT id, name, email, cnpj_cpf, phone, role, status, created_at,
-            parent_client_id, branch_number, can_access_flow, can_access_store,
+            parent_client_id, branch_number, can_access_flow, can_access_store, can_access_finance,
             cep, address, address_number, complement, neighborhood, city, state
      FROM clients WHERE id = ?`,
     [clientId],
@@ -448,7 +448,7 @@ router.post('/', (req, res) => {
     return res.status(403).json({ error: 'Acesso restrito ao administrador.' });
   }
 
-  const { name, email, password, cnpj_cpf, phone } = req.body;
+  const { name, email, password, cnpj_cpf, phone, can_access_finance } = req.body;
 
   if (!name || !email || !password) {
     return res.status(400).json({ error: 'Nome, email e senha são obrigatórios para cadastrar um cliente.' });
@@ -456,10 +456,11 @@ router.post('/', (req, res) => {
 
   const cleanEmail = email.trim().toLowerCase();
   const passwordHash = hashPassword(password);
+  const financeAccess = (can_access_finance === false || can_access_finance === 0 || can_access_finance === '0') ? 0 : 1;
 
   db.run(
-    `INSERT INTO clients (name, email, password_hash, cnpj_cpf, phone, role, status) VALUES (?, ?, ?, ?, ?, 'client', 'active')`,
-    [name.trim(), cleanEmail, passwordHash, cnpj_cpf || null, phone || null],
+    `INSERT INTO clients (name, email, password_hash, cnpj_cpf, phone, role, status, can_access_finance) VALUES (?, ?, ?, ?, ?, 'client', 'active', ?)`,
+    [name.trim(), cleanEmail, passwordHash, cnpj_cpf || null, phone || null, financeAccess],
     function (err) {
       if (err) {
         if (err.message.includes('UNIQUE constraint failed')) {
@@ -478,7 +479,8 @@ router.post('/', (req, res) => {
           cnpj_cpf,
           phone,
           role: 'client',
-          status: 'active'
+          status: 'active',
+          can_access_finance: financeAccess
         }
       });
     }
@@ -493,11 +495,13 @@ router.put('/:id', (req, res) => {
     return res.status(403).json({ error: 'Acesso negado.' });
   }
 
-  const { name, email, password, cnpj_cpf, cnpj, doc, phone, status } = req.body;
+  const { name, email, password, cnpj_cpf, cnpj, doc, phone, status, can_access_finance } = req.body;
   const finalDoc = cnpj_cpf !== undefined ? cnpj_cpf : (cnpj !== undefined ? cnpj : (doc !== undefined ? doc : null));
   const finalPhone = phone ? phone.trim() : null;
   const finalName = name ? name.trim() : '';
   const finalEmail = email ? email.trim().toLowerCase() : '';
+  const hasFinanceUpdate = !req.isClient && can_access_finance !== undefined;
+  const financeAccessVal = (can_access_finance === false || can_access_finance === 0 || can_access_finance === '0') ? 0 : 1;
 
   if (password && password.trim().length > 0) {
     const cleanPass = password.trim();
@@ -506,8 +510,8 @@ router.put('/:id', (req, res) => {
     }
     const passwordHash = hashPassword(cleanPass);
     db.run(
-      `UPDATE clients SET name = ?, email = ?, password_hash = ?, cnpj_cpf = ?, phone = ?, status = ? WHERE id = ?`,
-      [finalName, finalEmail, passwordHash, finalDoc, finalPhone, status || 'active', clientId],
+      `UPDATE clients SET name = ?, email = ?, password_hash = ?, cnpj_cpf = ?, phone = ?, status = ?, can_access_finance = CASE WHEN ? = 1 THEN ? ELSE can_access_finance END WHERE id = ?`,
+      [finalName, finalEmail, passwordHash, finalDoc, finalPhone, status || 'active', hasFinanceUpdate ? 1 : 0, financeAccessVal, clientId],
       function (err) {
         if (err) {
           console.error('Erro ao atualizar cliente com senha:', err);
@@ -518,8 +522,8 @@ router.put('/:id', (req, res) => {
     );
   } else {
     db.run(
-      `UPDATE clients SET name = ?, email = ?, cnpj_cpf = ?, phone = ?, status = ? WHERE id = ?`,
-      [finalName, finalEmail, finalDoc, finalPhone, status || 'active', clientId],
+      `UPDATE clients SET name = ?, email = ?, cnpj_cpf = ?, phone = ?, status = ?, can_access_finance = CASE WHEN ? = 1 THEN ? ELSE can_access_finance END WHERE id = ?`,
+      [finalName, finalEmail, finalDoc, finalPhone, status || 'active', hasFinanceUpdate ? 1 : 0, financeAccessVal, clientId],
       function (err) {
         if (err) {
           console.error('Erro ao atualizar cliente:', err);

@@ -297,13 +297,15 @@ function setAppRole(role) {
 
     const flowGroup = document.getElementById('cat-group-flow');
     const storeGroup = document.getElementById('cat-group-store');
+    const financeGroup = document.getElementById('cat-group-finance');
     const motherGroup = document.getElementById('cat-group-mother');
     const integrationsGroup = document.getElementById('cat-group-integrations');
     if (flowGroup) flowGroup.classList.remove('hidden');
     if (storeGroup) storeGroup.classList.remove('hidden');
+    if (financeGroup) financeGroup.classList.remove('hidden');
     if (motherGroup) motherGroup.classList.add('hidden');
     if (integrationsGroup) integrationsGroup.classList.remove('hidden');
-    document.querySelectorAll('.strip-item[data-tab="tab-my-products"], .strip-item[data-tab="tab-shipments"], .strip-item[data-tab="tab-store-catalog"], .strip-item[data-tab="tab-integrations"]').forEach(el => el.classList.remove('hidden'));
+    document.querySelectorAll('.strip-item[data-tab="tab-my-products"], .strip-item[data-tab="tab-shipments"], .strip-item[data-tab="tab-billing"], .strip-item[data-tab="tab-store-catalog"], .strip-item[data-tab="tab-integrations"]').forEach(el => el.classList.remove('hidden'));
   } else {
     if (btnClient) btnClient.classList.add('active');
     if (btnAdmin) btnAdmin.classList.remove('active');
@@ -317,18 +319,22 @@ function setAppRole(role) {
     const isChildBranch = Boolean(currentAuthUser && currentAuthUser.parent_client_id);
     const canFlow = isChildBranch ? (Number(currentAuthUser.can_access_flow ?? 1) !== 0) : true;
     const canStore = isChildBranch ? (Number(currentAuthUser.can_access_store ?? 1) !== 0) : true;
+    const canFinance = Number(currentAuthUser?.can_access_finance ?? 1) !== 0;
 
     const flowGroup = document.getElementById('cat-group-flow');
     const storeGroup = document.getElementById('cat-group-store');
+    const financeGroup = document.getElementById('cat-group-finance');
     const motherGroup = document.getElementById('cat-group-mother');
     const integrationsGroup = document.getElementById('cat-group-integrations');
 
     if (flowGroup) flowGroup.classList.toggle('hidden', !canFlow);
     if (storeGroup) storeGroup.classList.toggle('hidden', !canStore);
+    if (financeGroup) financeGroup.classList.toggle('hidden', !canFinance);
     if (motherGroup) motherGroup.classList.toggle('hidden', isChildBranch);
     if (integrationsGroup) integrationsGroup.classList.add('hidden');
 
     document.querySelectorAll('.strip-item[data-tab="tab-my-products"], .strip-item[data-tab="tab-shipments"]').forEach(el => el.classList.toggle('hidden', !canFlow));
+    document.querySelectorAll('.strip-item[data-tab="tab-billing"]').forEach(el => el.classList.toggle('hidden', !canFinance));
     document.querySelectorAll('.strip-item[data-tab="tab-integrations"]').forEach(el => el.classList.add('hidden'));
     document.querySelectorAll('.strip-item[data-tab="tab-store-catalog"]').forEach(el => el.classList.toggle('hidden', !canStore));
 
@@ -336,9 +342,9 @@ function setAppRole(role) {
       refreshMotherApprovalsBadge();
     }
 
-    // Se estiver em uma aba exclusiva de admin ao trocar para cliente, vai para a home
+    // Se estiver em uma aba exclusiva de admin ou financeira bloqueada ao trocar para cliente, vai para a home
     const activePage = document.querySelector('.tab-page:not(.hidden)');
-    if (activePage && (activePage.id === 'tab-products' || activePage.id === 'tab-settings' || activePage.id === 'tab-clients' || activePage.id === 'page-client-detail' || activePage.id === 'page-add-client' || activePage.id === 'page-product-form' || activePage.id === 'tab-admin-store-orders' || activePage.id === 'tab-admin-store-settings' || activePage.id === 'page-store-product-form' || activePage.id === 'page-billing-receive' || activePage.id === 'tab-integrations')) {
+    if (activePage && (activePage.id === 'tab-products' || activePage.id === 'tab-settings' || activePage.id === 'tab-clients' || activePage.id === 'page-client-detail' || activePage.id === 'page-add-client' || activePage.id === 'page-product-form' || activePage.id === 'tab-admin-store-orders' || activePage.id === 'tab-admin-store-settings' || activePage.id === 'page-store-product-form' || activePage.id === 'page-billing-receive' || activePage.id === 'tab-integrations' || (!canFinance && (activePage.id === 'tab-billing' || activePage.id === 'tab-invoices-nf')))) {
       switchTab(canFlow ? 'tab-home' : 'tab-store-catalog');
     } else if (!canFlow && activePage && activePage.id === 'tab-home') {
       switchTab('tab-store-catalog');
@@ -356,8 +362,17 @@ function setAppRole(role) {
   }
 }
 
+function canCurrentUserSeeFinance() {
+  if (currentRole === 'admin') return true;
+  return Number(currentAuthUser?.can_access_finance ?? 1) !== 0;
+}
+window.canCurrentUserSeeFinance = canCurrentUserSeeFinance;
+
 function switchTab(targetTab) {
   if (targetTab === 'tab-integrations' && currentRole !== 'admin') {
+    targetTab = 'tab-home';
+  }
+  if ((targetTab === 'tab-billing' || targetTab === 'tab-invoices-nf') && !canCurrentUserSeeFinance()) {
     targetTab = 'tab-home';
   }
   const stripItems = document.querySelectorAll('.strip-item[data-tab]');
@@ -1335,6 +1350,7 @@ function renderQuotes(quotes, packageSummary) {
     `;
   }
 
+  const showFinance = canCurrentUserSeeFinance();
   grid.innerHTML = (quotes || []).map((q, idx) => {
     const finalPrice = (q.final_price || 0).toFixed(2);
     const costPrice = (q.cost_price ?? q.raw_price ?? 0).toFixed(2);
@@ -1345,10 +1361,10 @@ function renderQuotes(quotes, packageSummary) {
       <div class="quote-card ${idx === 0 ? 'selected' : ''}" onclick="selectQuoteCard(this, ${JSON.stringify(q).replace(/"/g, '&quot;')})">
         <div class="quote-carrier">${q.carrier || 'Transportadora'}</div>
         <div class="quote-service">${q.service || 'Serviço'}</div>
-        <div class="quote-price">R$ ${finalPrice}</div>
+        ${showFinance ? `<div class="quote-price">R$ ${finalPrice}</div>` : ''}
         <div class="quote-details">
-          <span>Prazo: <strong>${deliveryDays} dias úteis</strong></span><br>
-          <span style="font-size: 0.75rem; color: var(--text-muted);">Preço de Custo: R$ ${costPrice} (+${markupPercent}%)</span>
+          <span>Prazo: <strong>${deliveryDays} dias úteis</strong></span>${(showFinance && currentRole === 'admin') ? `<br>
+          <span style="font-size: 0.75rem; color: var(--text-muted);">Preço de Custo: R$ ${costPrice} (+${markupPercent}%)</span>` : ''}
         </div>
       </div>
     `;
@@ -1385,7 +1401,9 @@ async function confirmQuoteStep() {
 
   if (finalCepInput) finalCepInput.value = destCep;
   if (badgeFreight) {
-    badgeFreight.textContent = `${selectedQuoteOption.carrier} (${selectedQuoteOption.service}) — R$ ${(selectedQuoteOption.final_price || 0).toFixed(2)}`;
+    badgeFreight.textContent = canCurrentUserSeeFinance()
+      ? `${selectedQuoteOption.carrier} (${selectedQuoteOption.service}) — R$ ${(selectedQuoteOption.final_price || 0).toFixed(2)}`
+      : `${selectedQuoteOption.carrier} (${selectedQuoteOption.service})`;
   }
 
   if (addressSection) {
@@ -2008,7 +2026,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
               <!-- Botões de Ação Inline (Fundo branco normal) -->
               <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap; align-items: center;">
                 <button class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #cbd5e1; color: #334155;" onclick="openShipmentDetailModal(${s.id})">Ver Mais / Detalhes</button>
-                ${s.nf_url ? `<a href="${escapeHtml(s.nf_url)}" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">${s.bling_nfe_id ? 'DANFE (PDF)' : 'Baixar NF'}</a>` : ''}
+                ${(s.nf_url && canCurrentUserSeeFinance()) ? `<a href="${escapeHtml(s.nf_url)}" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">${s.bling_nfe_id ? 'DANFE (PDF)' : 'Baixar NF'}</a>` : ''}
                 ${(currentRole === 'admin' && !isCancelado) ? (
                   hasAuthorizedNf
                     ? `<button class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #f0f9ff; border: 1px solid #7dd3fc; color: #0369a1; font-weight: 700;" onclick="openBlingNfeModal(${s.id})">NF-e / Chave</button>`
@@ -2711,9 +2729,9 @@ async function openShipmentDetailModal(shipmentId) {
           <div style="font-size: 0.85rem; color: var(--text-muted);">${s.dest_city || ''} - ${s.dest_state || ''} | CEP: ${s.dest_cep}</div>
         </div>
         <div>
-          <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Transporte & Valores</div>
+          <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">${canCurrentUserSeeFinance() ? 'Transporte & Valores' : 'Transporte'}</div>
           <div style="font-weight: 700; color: var(--primary); font-size: 1rem;">${s.selected_carrier} (${s.selected_service})</div>
-          <div style="font-size: 0.85rem; color: var(--text-secondary);">Valor do Frete: <strong>R$ ${(s.final_freight_price || 0).toFixed(2)}</strong></div>
+          ${canCurrentUserSeeFinance() ? `<div style="font-size: 0.85rem; color: var(--text-secondary);">Valor do Frete: <strong>R$ ${(s.final_freight_price || 0).toFixed(2)}</strong></div>` : ''}
           <div style="font-size: 0.85rem; color: var(--text-muted);">Prazo: ${s.delivery_days || 0} dias úteis</div>
           ${s.tracking_code ? `<div style="margin-top: 0.4rem; font-weight: 700; font-size: 0.88rem; color: var(--success-text);">Rastreio: ${s.tracking_code}</div>` : ''}
         </div>
@@ -2740,6 +2758,7 @@ async function openShipmentDetailModal(shipmentId) {
         Total de Volumes: <strong>${s.total_volumes} volume(s)</strong> | Peso Total: <strong>${(s.total_weight || 0).toFixed(3)} kg</strong>
       </div>
 
+      ${canCurrentUserSeeFinance() ? `
       <!-- Seção de Nota Fiscal (NF) e Boleto em Ver Mais da Remessa -->
       <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 0.9rem 1rem;">
         <div style="font-size: 0.78rem; font-weight: 800; text-transform: uppercase; color: #334155; margin-bottom: 0.45rem;">
@@ -2754,6 +2773,7 @@ async function openShipmentDetailModal(shipmentId) {
           : `<div style="font-size: 0.82rem; color: #64748b;">Nenhuma Nota Fiscal ou Boleto anexado para esta remessa até o momento.</div>`
         }
       </div>
+      ` : ''}
     `;
 
     const actionsContainer = document.getElementById('shipment-detail-actions');
@@ -5673,6 +5693,8 @@ async function submitAddClient(event) {
   const password = document.getElementById('client-password').value;
   const cnpj = document.getElementById('client-cnpj').value.trim();
   const phone = document.getElementById('client-phone').value.trim();
+  const canAccessFinanceEl = document.getElementById('client-can-access-finance');
+  const can_access_finance = canAccessFinanceEl ? (canAccessFinanceEl.checked ? 1 : 0) : 1;
   const btnSave = document.getElementById('btn-save-client');
 
   if (btnSave) {
@@ -5684,7 +5706,7 @@ async function submitAddClient(event) {
     const res = await fetch('/api/clients', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email, password, cnpj, cnpj_cpf: cnpj, phone })
+      body: JSON.stringify({ name, email, password, cnpj, cnpj_cpf: cnpj, phone, can_access_finance })
     });
 
     const data = await res.json();
@@ -5729,6 +5751,10 @@ async function openClientDetailPage(clientId) {
   document.getElementById('edit-client-cnpj').value = clientCnpj;
   document.getElementById('edit-client-phone').value = client.phone || '';
   document.getElementById('edit-client-password').value = '';
+  const editFinChk = document.getElementById('edit-client-can-access-finance');
+  if (editFinChk) {
+    editFinChk.checked = Number(client.can_access_finance ?? 1) !== 0;
+  }
 
   switchClientDetailTab('products');
   switchTab('page-client-detail');
@@ -6165,6 +6191,8 @@ async function submitEditClientInfo(event) {
   const cnpj = document.getElementById('edit-client-cnpj').value.trim();
   const phone = document.getElementById('edit-client-phone').value.trim();
   const password = document.getElementById('edit-client-password').value;
+  const editFinChk = document.getElementById('edit-client-can-access-finance');
+  const can_access_finance = editFinChk ? (editFinChk.checked ? 1 : 0) : 1;
 
   if (password && password.trim().length > 0 && password.trim().length < 6) {
     showToast('A nova senha deve possuir no mínimo 6 caracteres.', 'error');
@@ -6182,6 +6210,7 @@ async function submitEditClientInfo(event) {
         cnpj, 
         cnpj_cpf: cnpj, 
         phone, 
+        can_access_finance,
         password: password ? password.trim() : undefined 
       })
     });
@@ -8787,11 +8816,12 @@ async function refreshSystemNotifications() {
         markClientDocsAsSeen('nf', latestClientNfDocKeys);
       }
 
+      const canFinance = canCurrentUserSeeFinance();
       const seenBilling = getSeenDocSet('billing');
       const seenNf = getSeenDocSet('nf');
 
-      const unseenBillingCount = latestClientBillingDocKeys.filter(k => !seenBilling.has(k)).length;
-      const unseenNfCount = latestClientNfDocKeys.filter(k => !seenNf.has(k)).length;
+      const unseenBillingCount = canFinance ? latestClientBillingDocKeys.filter(k => !seenBilling.has(k)).length : 0;
+      const unseenNfCount = canFinance ? latestClientNfDocKeys.filter(k => !seenNf.has(k)).length : 0;
 
       // Meus Pedidos e Aprovação de Compras (Conta Mãe)
       setNavAlertBadge('nav-badge-client-store-orders', 'nav-badge-client-store-orders-count', motherPending);

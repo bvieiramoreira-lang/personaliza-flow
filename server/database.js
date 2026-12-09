@@ -69,6 +69,7 @@ db.serialize(() => {
   db.run("ALTER TABLE clients ADD COLUMN branch_number TEXT", () => {});
   db.run("ALTER TABLE clients ADD COLUMN can_access_flow INTEGER DEFAULT 1", () => {});
   db.run("ALTER TABLE clients ADD COLUMN can_access_store INTEGER DEFAULT 1", () => {});
+  db.run("ALTER TABLE clients ADD COLUMN can_access_finance INTEGER DEFAULT 1", () => {});
   db.run("ALTER TABLE clients ADD COLUMN cep TEXT", () => {});
   db.run("ALTER TABLE clients ADD COLUMN address TEXT", () => {});
   db.run("ALTER TABLE clients ADD COLUMN address_number TEXT", () => {});

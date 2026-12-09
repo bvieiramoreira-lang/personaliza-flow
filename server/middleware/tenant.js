@@ -25,7 +25,7 @@ function tenantMiddleware(req, res, next) {
     req.isClient = true;
     req.isAdmin = false;
     req.clientId = Number(decoded.id);
-    db.get('SELECT parent_client_id, status FROM clients WHERE id = ?', [decoded.id], (err, row) => {
+    db.get('SELECT parent_client_id, status, can_access_finance FROM clients WHERE id = ?', [decoded.id], (err, row) => {
       if (row && row.status === 'inactive') {
         return res.status(403).json({ error: 'Sua conta foi desativada.' });
       }
@@ -33,6 +33,9 @@ function tenantMiddleware(req, res, next) {
         ? Number(row.parent_client_id)
         : (decoded.parent_client_id ? Number(decoded.parent_client_id) : null);
       req.rootClientId = req.parentClientId || req.clientId;
+      req.canAccessFinance = row && row.can_access_finance !== undefined && row.can_access_finance !== null
+        ? Number(row.can_access_finance) !== 0
+        : true;
       next();
     });
   } else if (decoded && decoded.role === 'admin') {
