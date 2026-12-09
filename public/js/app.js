@@ -1937,6 +1937,21 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
       meBadgeHTML = `<span title="${escapeHtml(s.melhor_envio_error)}" style="font-size: 0.74rem; font-weight: 700; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 0.2rem 0.58rem; border-radius: 6px; cursor: help;">Erro ME (passe o mouse)</span>`;
     }
 
+    const nfStatus = String(s.nf_status || '').toLowerCase();
+    const hasAuthorizedNf = nfStatus === 'autorizada' || (s.nf_key && String(s.nf_key).replace(/\D/g, '').length === 44 && nfStatus !== 'cancelada' && nfStatus !== 'rejeitada');
+    let nfBadgeHTML = '';
+    if (hasAuthorizedNf) {
+      nfBadgeHTML = `<span title="${s.nf_key ? 'Chave: ' + escapeHtml(s.nf_key) : 'NF-e Autorizada'}" style="font-size: 0.74rem; font-weight: 800; color: #0369a1; background: #e0f2fe; border: 1px solid #7dd3fc; padding: 0.2rem 0.58rem; border-radius: 6px;">NF-e${s.nf_number ? ' #' + escapeHtml(s.nf_number) : ''} • Autorizada</span>`;
+    } else if (s.bling_nfe_id) {
+      if (nfStatus === 'rejeitada') {
+        nfBadgeHTML = `<span title="${escapeHtml(s.nf_error || 'Rejeitada pela SEFAZ')}" style="font-size: 0.74rem; font-weight: 800; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 0.2rem 0.58rem; border-radius: 6px; cursor: help;">NF-e Rejeitada</span>`;
+      } else if (nfStatus === 'cancelada') {
+        nfBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 700; color: #64748b; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 0.2rem 0.58rem; border-radius: 6px;">NF-e Cancelada</span>`;
+      } else {
+        nfBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #b45309; background: #fffbeb; border: 1px solid #fcd34d; padding: 0.2rem 0.58rem; border-radius: 6px;">NF-e${s.nf_number ? ' #' + escapeHtml(s.nf_number) : ''} • Pendente</span>`;
+      }
+    }
+
     const cardBorderLeft = isCancelado
       ? 'border-left: 5px solid #ef4444; background: #fffafa;'
       : (isDevolvido
@@ -1961,6 +1976,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
             </span>
             ` : ''}
             ${currentRole === 'admin' ? meBadgeHTML : ''}
+            ${currentRole === 'admin' ? nfBadgeHTML : ''}
             ${(isCancelado && s.stock_restored) ? `<span style="font-size: 0.72rem; font-weight: 700; color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 0.18rem 0.55rem; border-radius: 6px;">Estoque estornado</span>` : ''}
           </div>
 
@@ -1992,7 +2008,12 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
               <!-- Botões de Ação Inline (Fundo branco normal) -->
               <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap; align-items: center;">
                 <button class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #cbd5e1; color: #334155;" onclick="openShipmentDetailModal(${s.id})">Ver Mais / Detalhes</button>
-                ${s.nf_url ? `<a href="${escapeHtml(s.nf_url)}" download target="_blank" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">Baixar NF</a>` : ''}
+                ${s.nf_url ? `<a href="${escapeHtml(s.nf_url)}" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">${s.bling_nfe_id ? 'DANFE (PDF)' : 'Baixar NF'}</a>` : ''}
+                ${(currentRole === 'admin' && !isCancelado) ? (
+                  hasAuthorizedNf
+                    ? `<button class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #f0f9ff; border: 1px solid #7dd3fc; color: #0369a1; font-weight: 700;" onclick="openBlingNfeModal(${s.id})">NF-e / Chave</button>`
+                    : `<button class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #f5f3ff; border: 1px solid #c4b5fd; color: #59338f; font-weight: 700;" onclick="openBlingNfeModal(${s.id})">${s.bling_nfe_id ? 'NF Bling (Pendente)' : 'Emitir NF'}</button>`
+                ) : ''}
                 ${(currentRole === 'admin' && s.melhor_envio_label_url && !isCancelado) ? `<a href="${escapeHtml(s.melhor_envio_label_url)}" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700; text-decoration: none;">Etiqueta Oficial ME (PDF)</a>` : ''}
                 <button class="btn btn-secondary admin-only ${currentRole === 'admin' ? '' : 'hidden'}" style="padding: 0.35rem 0.75rem; font-size: 0.78rem; background: #ffffff; border: 1px solid ${isEmAberto ? '#f59e0b' : '#cbd5e1'}; color: ${isEmAberto ? '#b45309' : '#334155'}; font-weight: ${isEmAberto ? '800' : '600'};" onclick="openUpdateStatusModal(${s.id}, '${s.status}', '${s.tracking_code || ''}')">
                   ${isEmAberto ? 'Aprovar / Alterar Status (Admin)' : 'Atualizar Status (Admin)'}
@@ -3211,6 +3232,10 @@ async function loadSettings() {
       senderReadyBadge.style.background = isReady ? '#ecfdf5' : '#fffbeb';
       senderReadyBadge.style.color = isReady ? '#15803d' : '#b45309';
     }
+
+    if (currentRole === 'admin' && typeof loadBlingSettings === 'function') {
+      loadBlingSettings();
+    }
   } catch (err) {
     console.error('Erro ao carregar configurações:', err);
   }
@@ -3596,6 +3621,14 @@ function initFormEvents() {
     }
   });
 
+  // Form Salvar Configurações do Bling (NF-e API v3)
+  document.getElementById('form-bling-settings')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (typeof saveBlingSettings === 'function') {
+      await saveBlingSettings();
+    }
+  });
+
   // Botão Ver Resumo Embalagens
   document.getElementById('btn-calc-packages')?.addEventListener('click', async () => {
     if (!currentCart || !currentCart.items || currentCart.items.length === 0) {
@@ -3653,7 +3686,10 @@ function initFormEvents() {
       box_weight: parseFloat(document.getElementById('prod-box-weight').value) || 0.5,
       box_height: parseFloat(document.getElementById('prod-box-height').value) || 30,
       box_width: parseFloat(document.getElementById('prod-box-width').value) || 40,
-      box_length: parseFloat(document.getElementById('prod-box-length').value) || 40
+      box_length: parseFloat(document.getElementById('prod-box-length').value) || 40,
+      ncm: document.getElementById('prod-ncm')?.value.trim() || '',
+      fiscal_unit_value: parseFloat(document.getElementById('prod-fiscal-unit-value')?.value) || 0,
+      fiscal_origin: parseInt(document.getElementById('prod-fiscal-origin')?.value, 10) || 0
     };
 
     try {
@@ -3798,6 +3834,9 @@ async function openProductForm(productId = null, targetClientId = null) {
     document.getElementById('prod-box-height').value = p.box_height !== undefined ? p.box_height : p.box_height_cm || 30;
     document.getElementById('prod-box-width').value = p.box_width !== undefined ? p.box_width : p.box_width_cm || 40;
     document.getElementById('prod-box-length').value = p.box_length !== undefined ? p.box_length : p.box_length_cm || 40;
+    if (document.getElementById('prod-ncm')) document.getElementById('prod-ncm').value = p.ncm || '';
+    if (document.getElementById('prod-fiscal-unit-value')) document.getElementById('prod-fiscal-unit-value').value = (p.fiscal_unit_value && Number(p.fiscal_unit_value) > 0) ? p.fiscal_unit_value : '';
+    if (document.getElementById('prod-fiscal-origin')) document.getElementById('prod-fiscal-origin').value = String(p.fiscal_origin !== undefined && p.fiscal_origin !== null ? p.fiscal_origin : 0);
 
     if (titleEl) titleEl.textContent = 'Editar Produto & Regra Logística';
     if (subtitleEl) subtitleEl.textContent = `Ajustando dimensões e regras de embalagem do produto: ${p.name} (${p.code})`;
@@ -9460,3 +9499,613 @@ window.submitIntegrationSimulatedOrder = submitIntegrationSimulatedOrder;
 
 
 
+
+// ==========================================================================
+// 9. MÓDULO DE EMISSÃO DE NF-E (REMESSA DE BRINDE) — INTEGRAÇÃO BLING API V3
+// ==========================================================================
+
+let cachedBlingConfig = null;
+let cachedBlingNaturezas = [];
+let currentBlingModalPreview = null;
+
+async function loadBlingSettings() {
+  if (currentRole !== 'admin') return;
+  try {
+    const res = await fetch('/api/bling/config');
+    if (!res.ok) return;
+    const cfg = await res.json();
+    cachedBlingConfig = cfg;
+
+    const badge = document.getElementById('badge-bling-status');
+    const cbInput = document.getElementById('input-bling-callback-url');
+    const cidInput = document.getElementById('input-bling-client-id');
+    const secInput = document.getElementById('input-bling-client-secret');
+    const ncmInput = document.getElementById('input-bling-default-ncm');
+    const valInput = document.getElementById('input-bling-default-unit-value');
+    const origSelect = document.getElementById('select-bling-default-origin');
+    const freteSelect = document.getElementById('select-bling-default-frete');
+    const obsInput = document.getElementById('input-bling-default-obs');
+    const natSelect = document.getElementById('select-bling-natureza');
+    const discBtn = document.getElementById('btn-bling-disconnect');
+
+    if (cbInput) cbInput.value = cfg.callback_url || `${window.location.origin}/api/bling/callback`;
+    if (cidInput) cidInput.value = cfg.client_id || '';
+    if (secInput) {
+      secInput.value = '';
+      secInput.placeholder = cfg.has_client_secret
+        ? `Secret salvo (${cfg.client_secret_masked}). Cole um novo apenas se desejar substituir.`
+        : 'Cole o Client Secret do aplicativo Bling';
+    }
+    if (ncmInput) ncmInput.value = cfg.default_ncm || '3926.90.90';
+    if (valInput) valInput.value = cfg.default_unit_value ?? 10;
+    if (origSelect) origSelect.value = String(cfg.default_origin ?? 0);
+    if (freteSelect) freteSelect.value = String(cfg.default_frete_por_conta ?? 0);
+    if (obsInput) obsInput.value = cfg.default_obs || 'Remessa de brindes promocionais sem valor comercial.';
+
+    if (badge) {
+      if (cfg.is_connected) {
+        badge.textContent = '✓ Bling Conectado (OAuth Ativo)';
+        badge.style.background = '#ecfdf5';
+        badge.style.color = '#15803d';
+      } else if (cfg.has_credentials) {
+        badge.textContent = '⚠ Credenciais salvas — clique em Conectar';
+        badge.style.background = '#fffbeb';
+        badge.style.color = '#b45309';
+      } else {
+        badge.textContent = 'Não Conectado';
+        badge.style.background = '#f1f5f9';
+        badge.style.color = '#475569';
+      }
+    }
+
+    if (discBtn) {
+      discBtn.classList.toggle('hidden', !cfg.is_connected);
+    }
+
+    if (natSelect) {
+      if (cachedBlingNaturezas.length > 0) {
+        renderBlingNaturezaOptions(natSelect, cachedBlingNaturezas, cfg.natureza_operacao_id);
+      } else if (cfg.natureza_operacao_id) {
+        natSelect.innerHTML = `<option value="${escapeHtml(cfg.natureza_operacao_id)}" selected>${escapeHtml(cfg.natureza_operacao_label || 'Natureza #' + cfg.natureza_operacao_id)}</option>`;
+      } else {
+        natSelect.innerHTML = `<option value="">— ${cfg.is_connected ? 'Clique em "Carregar Naturezas de Operação"' : 'Conecte o Bling primeiro'} —</option>`;
+      }
+    }
+  } catch (err) {
+    console.error('Erro ao carregar configurações do Bling:', err);
+  }
+}
+window.loadBlingSettings = loadBlingSettings;
+
+function renderBlingNaturezaOptions(selectEl, list, selectedId) {
+  if (!selectEl) return;
+  const opts = ['<option value="">— Selecione a Natureza de Operação —</option>'];
+  list.forEach(n => {
+    const sel = String(n.id) === String(selectedId || '') ? 'selected' : '';
+    opts.push(`<option value="${escapeHtml(n.id)}" ${sel}>${escapeHtml(n.descricao)} (ID ${escapeHtml(n.id)})</option>`);
+  });
+  selectEl.innerHTML = opts.join('');
+}
+
+async function saveBlingSettings(silent = false) {
+  const natSelect = document.getElementById('select-bling-natureza');
+  const selectedOpt = natSelect && natSelect.selectedIndex >= 0 ? natSelect.options[natSelect.selectedIndex] : null;
+  const natId = natSelect ? natSelect.value : '';
+  const natLabel = (natId && selectedOpt) ? selectedOpt.textContent.replace(/\s*\(ID\s*\d+\)\s*$/, '').trim() : '';
+
+  const payload = {
+    client_id: (document.getElementById('input-bling-client-id')?.value || '').trim(),
+    client_secret: (document.getElementById('input-bling-client-secret')?.value || '').trim(),
+    natureza_operacao_id: natId,
+    natureza_operacao_label: natLabel,
+    default_ncm: (document.getElementById('input-bling-default-ncm')?.value || '').trim(),
+    default_unit_value: parseFloat(document.getElementById('input-bling-default-unit-value')?.value) || 10,
+    default_origin: parseInt(document.getElementById('select-bling-default-origin')?.value, 10) || 0,
+    default_frete_por_conta: parseInt(document.getElementById('select-bling-default-frete')?.value, 10) || 0,
+    default_obs: (document.getElementById('input-bling-default-obs')?.value || '').trim()
+  };
+
+  try {
+    const res = await fetch('/api/bling/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao salvar configurações do Bling.');
+
+    if (!silent && typeof showToast === 'function') {
+      showToast(data.message || 'Configurações do Bling salvas com sucesso!', 'success');
+    }
+    await loadBlingSettings();
+    return true;
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+    else alert(err.message);
+    return false;
+  }
+}
+window.saveBlingSettings = saveBlingSettings;
+
+function copyBlingCallbackUrl() {
+  const input = document.getElementById('input-bling-callback-url');
+  if (!input || !input.value) return;
+  navigator.clipboard?.writeText(input.value).then(() => {
+    if (typeof showToast === 'function') showToast('URL de Callback do Bling copiada!', 'success');
+  }).catch(() => {
+    input.select();
+    document.execCommand('copy');
+    if (typeof showToast === 'function') showToast('URL de Callback copiada!', 'success');
+  });
+}
+window.copyBlingCallbackUrl = copyBlingCallbackUrl;
+
+async function connectBlingOAuth() {
+  // Salvar credenciais antes de abrir o popup OAuth
+  const saved = await saveBlingSettings(true);
+  if (!saved) return;
+
+  try {
+    const res = await fetch('/api/bling/authorize-url');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não foi possível iniciar a conexão com o Bling.');
+
+    const popup = window.open(data.authorize_url, 'bling_oauth_popup', 'width=680,height=760,scrollbars=yes');
+    if (!popup) {
+      // Fallback caso o navegador bloqueie popup
+      window.location.href = data.authorize_url;
+    } else if (typeof showToast === 'function') {
+      showToast('Autorize o acesso na janela do Bling para concluir a conexão.', 'info');
+    }
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+    else alert(err.message);
+  }
+}
+window.connectBlingOAuth = connectBlingOAuth;
+
+async function disconnectBlingAccount() {
+  if (!confirm('Desconectar a conta Bling atual? Você precisará autorizar novamente para emitir NF-e.')) return;
+  try {
+    const res = await fetch('/api/bling/disconnect', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao desconectar Bling.');
+    cachedBlingNaturezas = [];
+    if (typeof showToast === 'function') showToast(data.message || 'Bling desconectado.', 'success');
+    await loadBlingSettings();
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+  }
+}
+window.disconnectBlingAccount = disconnectBlingAccount;
+
+async function loadBlingNaturezasFromApi(notify = false) {
+  try {
+    const res = await fetch('/api/bling/naturezas');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao carregar Naturezas de Operação do Bling.');
+
+    cachedBlingNaturezas = Array.isArray(data.naturezas) ? data.naturezas : [];
+    const natSelect = document.getElementById('select-bling-natureza');
+    const currentSelected = (natSelect && natSelect.value) || (cachedBlingConfig && cachedBlingConfig.natureza_operacao_id) || '';
+
+    // Tentar pré-selecionar automaticamente uma natureza que contenha "brinde" ou "remessa" se ainda não houver seleção
+    let autoSelectId = currentSelected;
+    if (!autoSelectId && cachedBlingNaturezas.length > 0) {
+      const match = cachedBlingNaturezas.find(n => /brinde|bonifica|remessa/i.test(n.descricao || ''));
+      if (match) autoSelectId = match.id;
+    }
+
+    if (natSelect) {
+      renderBlingNaturezaOptions(natSelect, cachedBlingNaturezas, autoSelectId);
+    }
+
+    if (notify && typeof showToast === 'function') {
+      showToast(`${cachedBlingNaturezas.length} Natureza(s) de Operação carregada(s) do Bling! Selecione a de Remessa de Brinde e salve.`, 'success');
+    }
+    return cachedBlingNaturezas;
+  } catch (err) {
+    if (notify) {
+      if (typeof showToast === 'function') showToast(err.message, 'error');
+      else alert(err.message);
+    }
+    return [];
+  }
+}
+window.loadBlingNaturezasFromApi = loadBlingNaturezasFromApi;
+
+// Ouvir retorno automático do popup OAuth do Bling
+window.addEventListener('message', (event) => {
+  if (!event || !event.data || event.data.type !== 'bling-oauth-result') return;
+  if (event.data.success) {
+    if (typeof showToast === 'function') {
+      showToast('Bling conectado com sucesso! Carregando Naturezas de Operação...', 'success');
+    }
+    loadBlingSettings().then(() => loadBlingNaturezasFromApi(false));
+  } else {
+    if (typeof showToast === 'function') {
+      showToast(event.data.message || 'Falha ao conectar Bling.', 'error');
+    }
+  }
+});
+
+function toggleBlingIeField() {
+  const indEl = document.getElementById('bling-nfe-rec-ind-ie');
+  const wrap = document.getElementById('bling-nfe-rec-ie-wrap');
+  if (!indEl || !wrap) return;
+  wrap.classList.toggle('hidden', String(indEl.value) !== '1');
+}
+window.toggleBlingIeField = toggleBlingIeField;
+
+async function populateBlingModalNaturezas(forceFetch = false, selectedId = '') {
+  const sel = document.getElementById('bling-nfe-natureza');
+  if (!sel) return;
+
+  const fallbackId = selectedId || sel.value || (currentBlingModalPreview && currentBlingModalPreview.natureza_operacao_id) || '';
+  const fallbackLabel = (currentBlingModalPreview && currentBlingModalPreview.natureza_operacao_label) || '';
+
+  if (forceFetch || cachedBlingNaturezas.length === 0) {
+    if (currentBlingModalPreview && currentBlingModalPreview.bling_connected) {
+      sel.innerHTML = '<option value="">Buscando naturezas no Bling...</option>';
+      await loadBlingNaturezasFromApi(false);
+    }
+  }
+
+  if (cachedBlingNaturezas.length > 0) {
+    let effId = fallbackId;
+    if (!effId) {
+      const match = cachedBlingNaturezas.find(n => /brinde|bonifica|remessa/i.test(n.descricao || ''));
+      if (match) effId = match.id;
+    }
+    renderBlingNaturezaOptions(sel, cachedBlingNaturezas, effId);
+  } else if (fallbackId) {
+    sel.innerHTML = `<option value="${escapeHtml(fallbackId)}" selected>${escapeHtml(fallbackLabel || 'Natureza #' + fallbackId)}</option>`;
+  } else {
+    sel.innerHTML = '<option value="">— Conecte o Bling em Configurações para listar —</option>';
+  }
+}
+window.populateBlingModalNaturezas = populateBlingModalNaturezas;
+
+function recalcBlingNfeTotal() {
+  const tbody = document.getElementById('bling-nfe-items-tbody');
+  const totalEl = document.getElementById('bling-nfe-items-total');
+  if (!tbody || !totalEl) return;
+
+  let grandTotal = 0;
+  tbody.querySelectorAll('tr[data-item-idx]').forEach(tr => {
+    const qty = parseFloat(tr.querySelector('.bling-item-qty')?.value) || 0;
+    const val = parseFloat(tr.querySelector('.bling-item-val')?.value) || 0;
+    const sub = qty * val;
+    grandTotal += sub;
+    const subCell = tr.querySelector('.bling-item-sub');
+    if (subCell) {
+      subCell.textContent = sub.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    }
+  });
+
+  totalEl.textContent = `Total dos Produtos: ${grandTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`;
+}
+window.recalcBlingNfeTotal = recalcBlingNfeTotal;
+
+function renderBlingExistingNfBox(nf, shipmentId) {
+  const box = document.getElementById('bling-nfe-existing-box');
+  if (!box) return;
+  if (!nf || !nf.bling_nfe_id) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+
+  const st = String(nf.nf_status || 'pendente').toLowerCase();
+  const isAuth = st === 'autorizada';
+  const isRej = st === 'rejeitada';
+  box.style.background = isAuth ? '#f0fdf4' : (isRej ? '#fef2f2' : '#fffbeb');
+  box.style.borderColor = isAuth ? '#86efac' : (isRej ? '#fca5a5' : '#fde68a');
+
+  const statusText = isAuth
+    ? 'Autorizada pela SEFAZ'
+    : (isRej ? 'Rejeitada pela SEFAZ' : (st === 'cancelada' ? 'Cancelada' : 'Pendente / Aguardando SEFAZ'));
+  const statusColor = isAuth ? '#15803d' : (isRej ? '#b91c1c' : '#b45309');
+
+  box.innerHTML = `
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 0.65rem;">
+      <div>
+        <div style="font-size: 0.86rem; font-weight: 800; color: ${statusColor};">
+          NF-e Bling ${nf.nf_number ? '#' + escapeHtml(nf.nf_number) : '(ID ' + escapeHtml(nf.bling_nfe_id) + ')'}${nf.nf_serie ? ' • Série ' + escapeHtml(nf.nf_serie) : ''} — ${statusText}
+        </div>
+        ${nf.nf_key ? `
+          <div style="margin-top: 0.35rem; font-size: 0.76rem; color: #334155;">
+            <strong>Chave de Acesso (44 dígitos):</strong>
+            <code style="background: #ffffff; border: 1px solid #cbd5e1; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.73rem; user-select: all;">${escapeHtml(nf.nf_key)}</code>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyBlingNfKey('${escapeHtml(nf.nf_key)}')" style="padding: 0.12rem 0.5rem; font-size: 0.7rem; margin-left: 0.3rem; background: #fff; border: 1px solid #cbd5e1; color: #334155;">Copiar Chave</button>
+          </div>
+          <div style="margin-top: 0.2rem; font-size: 0.73rem; color: #15803d; font-weight: 600;">
+            ✓ Esta chave será enviada automaticamente junto com a etiqueta do Melhor Envio.
+          </div>
+        ` : ''}
+        ${nf.nf_error ? `<div style="margin-top: 0.35rem; font-size: 0.76rem; color: #b91c1c; font-weight: 600;">Aviso/Erro: ${escapeHtml(nf.nf_error)}</div>` : ''}
+      </div>
+      <div style="display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center;">
+        ${nf.nf_url ? `<a href="${escapeHtml(nf.nf_url)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="background: #16a34a; border: 1px solid #15803d; color: #fff; font-weight: 700; text-decoration: none;">Abrir DANFE (PDF) ↗</a>` : ''}
+        ${nf.nf_xml_url ? `<a href="${escapeHtml(nf.nf_xml_url)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="background: #fff; border: 1px solid #cbd5e1; color: #334155; font-weight: 700; text-decoration: none;">XML ↗</a>` : ''}
+        ${!isAuth && st !== 'cancelada' ? `<button type="button" class="btn btn-primary btn-sm" onclick="sendExistingBlingNfeToSefaz(${shipmentId})" style="background: #59338f; border: 1px solid #59338f; color: #fff; font-weight: 700;">Transmitir na SEFAZ</button>` : ''}
+        <button type="button" class="btn btn-secondary btn-sm" onclick="syncBlingNfeStatus(${shipmentId})" style="background: #fff; border: 1px solid #cbd5e1; color: #334155; font-weight: 700;">Atualizar Status NF</button>
+      </div>
+    </div>
+  `;
+  box.classList.remove('hidden');
+}
+
+function copyBlingNfKey(key) {
+  if (!key) return;
+  navigator.clipboard?.writeText(key).then(() => {
+    if (typeof showToast === 'function') showToast('Chave NF-e de 44 dígitos copiada!', 'success');
+  }).catch(() => {});
+}
+window.copyBlingNfKey = copyBlingNfKey;
+
+async function openBlingNfeModal(shipmentId) {
+  if (currentRole !== 'admin') {
+    if (typeof showToast === 'function') showToast('Acesso restrito ao administrador.', 'warning');
+    return;
+  }
+
+  document.getElementById('bling-nfe-shipment-id').value = String(shipmentId);
+  document.getElementById('bling-nfe-loading')?.classList.remove('hidden');
+  document.getElementById('bling-nfe-body')?.classList.add('hidden');
+  openModal('modal-bling-nfe');
+
+  try {
+    const res = await fetch(`/api/bling/shipments/${shipmentId}/preview`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao carregar dados da remessa para NF-e.');
+
+    currentBlingModalPreview = data;
+
+    const titleEl = document.getElementById('bling-nfe-modal-title');
+    const subEl = document.getElementById('bling-nfe-modal-subtitle');
+    if (titleEl) {
+      titleEl.textContent = `Emitir NF-e de Remessa de Brinde — ${data.shipment.code}`;
+    }
+    if (subEl) {
+      subEl.textContent = `Cliente: ${data.shipment.client_name || 'Personaliza Brindes'} • Destino: ${data.draft.address.city || ''}/${data.draft.address.state || ''} • ${data.shipment.total_volumes} vol. (${Number(data.shipment.total_weight || 0).toFixed(2)} kg)`;
+    }
+
+    // Mostrar NF existente se houver
+    renderBlingExistingNfBox(data.existing_nf, shipmentId);
+
+    // Se já autorizada, esconder botões de criar nova por padrão para evitar duplicidade acidental
+    const isAlreadyAuth = Boolean(data.existing_nf && data.existing_nf.nf_status === 'autorizada');
+    const emitActionsEl = document.getElementById('bling-nfe-emit-actions');
+    const formSectionEl = document.getElementById('bling-nfe-form-section');
+    if (emitActionsEl) emitActionsEl.style.display = isAlreadyAuth ? 'none' : 'flex';
+    if (formSectionEl) formSectionEl.style.display = isAlreadyAuth ? 'none' : 'block';
+
+    // Alertas
+    const warnEl = document.getElementById('bling-nfe-warnings');
+    if (warnEl) {
+      if (!isAlreadyAuth && Array.isArray(data.warnings) && data.warnings.length > 0) {
+        warnEl.innerHTML = '<strong>Atenção antes de transmitir:</strong><ul style="margin: 0.3rem 0 0 1.1rem; padding: 0;">' +
+          data.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('') +
+          '</ul>';
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.classList.add('hidden');
+        warnEl.innerHTML = '';
+      }
+    }
+
+    // Preencher Destinatário e Endereço
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+    setVal('bling-nfe-rec-name', data.draft.recipient.name);
+    setVal('bling-nfe-rec-doc', data.draft.recipient.document);
+    setVal('bling-nfe-rec-ind-ie', String(data.draft.recipient.indicador_ie ?? 9));
+    setVal('bling-nfe-rec-ie', data.draft.recipient.ie);
+    toggleBlingIeField();
+    setVal('bling-nfe-rec-phone', data.draft.recipient.phone);
+    setVal('bling-nfe-rec-email', data.draft.recipient.email);
+
+    setVal('bling-nfe-addr-cep', data.draft.address.cep);
+    setVal('bling-nfe-addr-street', data.draft.address.street);
+    setVal('bling-nfe-addr-number', data.draft.address.number);
+    setVal('bling-nfe-addr-neighborhood', data.draft.address.neighborhood);
+    setVal('bling-nfe-addr-complement', data.draft.address.complement);
+    setVal('bling-nfe-addr-city', data.draft.address.city);
+    setVal('bling-nfe-addr-state', data.draft.address.state);
+
+    // Preencher Itens editáveis
+    const tbody = document.getElementById('bling-nfe-items-tbody');
+    if (tbody) {
+      tbody.innerHTML = (data.draft.items || []).map((it, idx) => `
+        <tr data-item-idx="${idx}" data-product-id="${it.product_id || ''}" data-sku="${escapeHtml(it.sku)}" data-unit="${escapeHtml(it.unit || 'UN')}" data-origin="${it.origin ?? 0}" style="border-bottom: 1px solid #f1f5f9;">
+          <td style="padding: 0.45rem 0.5rem;">
+            <div style="font-weight: 700; color: #0f172a;">${escapeHtml(it.name)}</div>
+            <div style="font-size: 0.71rem; color: #64748b; font-family: monospace;">SKU: ${escapeHtml(it.sku)}</div>
+            <input type="hidden" class="bling-item-name" value="${escapeHtml(it.name)}">
+          </td>
+          <td style="padding: 0.45rem 0.5rem;">
+            <input type="number" class="bling-item-qty" min="1" value="${it.quantity}" oninput="recalcBlingNfeTotal()" style="width: 58px; height: 32px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 0.35rem; font-size: 0.78rem;">
+          </td>
+          <td style="padding: 0.45rem 0.5rem;">
+            <input type="text" class="bling-item-ncm" maxlength="10" value="${escapeHtml(it.ncm || '')}" placeholder="3926.90.90" style="width: 108px; height: 32px; border: 1px solid ${it.has_product_ncm ? '#cbd5e1' : '#f59e0b'}; border-radius: 6px; padding: 0 0.4rem; font-family: monospace; font-size: 0.78rem;">
+          </td>
+          <td style="padding: 0.45rem 0.5rem;">
+            <input type="number" class="bling-item-val" step="0.01" min="0.01" value="${Number(it.unit_value || 10).toFixed(2)}" oninput="recalcBlingNfeTotal()" style="width: 95px; height: 32px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 0.4rem; font-size: 0.78rem;">
+          </td>
+          <td class="bling-item-sub" style="padding: 0.45rem 0.5rem; text-align: right; font-weight: 700; color: #0f172a;">R$ 0,00</td>
+        </tr>
+      `).join('');
+      recalcBlingNfeTotal();
+    }
+
+    setVal('bling-nfe-frete-conta', String(data.draft.transport.frete_por_conta ?? 0));
+    setVal('bling-nfe-carrier', data.draft.transport.carrier_name);
+    setVal('bling-nfe-obs', data.draft.observations);
+
+    await populateBlingModalNaturezas(false, data.draft.natureza_operacao_id);
+
+    document.getElementById('bling-nfe-loading')?.classList.add('hidden');
+    document.getElementById('bling-nfe-body')?.classList.remove('hidden');
+  } catch (err) {
+    closeModal('modal-bling-nfe');
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+    else alert(err.message);
+  }
+}
+window.openBlingNfeModal = openBlingNfeModal;
+
+async function submitBlingNfeEmission(transmitToSefaz = true) {
+  const shipmentId = parseInt(document.getElementById('bling-nfe-shipment-id')?.value, 10);
+  if (!shipmentId) return;
+
+  const btnDraft = document.getElementById('btn-bling-create-draft');
+  const btnEmit = document.getElementById('btn-bling-emit-sefaz');
+  if (btnDraft) btnDraft.disabled = true;
+  if (btnEmit) {
+    btnEmit.disabled = true;
+    btnEmit.textContent = transmitToSefaz ? 'Transmitindo na SEFAZ...' : 'Salvando Rascunho...';
+  }
+
+  try {
+    const items = [];
+    document.querySelectorAll('#bling-nfe-items-tbody tr[data-item-idx]').forEach(tr => {
+      items.push({
+        product_id: tr.dataset.productId ? parseInt(tr.dataset.productId, 10) : null,
+        sku: tr.dataset.sku || '',
+        name: tr.querySelector('.bling-item-name')?.value || '',
+        unit: tr.dataset.unit || 'UN',
+        origin: parseInt(tr.dataset.origin || '0', 10) || 0,
+        quantity: parseInt(tr.querySelector('.bling-item-qty')?.value, 10) || 1,
+        ncm: (tr.querySelector('.bling-item-ncm')?.value || '').trim(),
+        unit_value: parseFloat(tr.querySelector('.bling-item-val')?.value) || 0
+      });
+    });
+
+    const payload = {
+      transmit: Boolean(transmitToSefaz),
+      save_back: Boolean(document.getElementById('bling-nfe-save-back')?.checked),
+      natureza_operacao_id: document.getElementById('bling-nfe-natureza')?.value || '',
+      recipient: {
+        name: (document.getElementById('bling-nfe-rec-name')?.value || '').trim(),
+        document: (document.getElementById('bling-nfe-rec-doc')?.value || '').trim(),
+        indicador_ie: parseInt(document.getElementById('bling-nfe-rec-ind-ie')?.value, 10) || 9,
+        ie: (document.getElementById('bling-nfe-rec-ie')?.value || '').trim(),
+        phone: (document.getElementById('bling-nfe-rec-phone')?.value || '').trim(),
+        email: (document.getElementById('bling-nfe-rec-email')?.value || '').trim()
+      },
+      address: {
+        cep: (document.getElementById('bling-nfe-addr-cep')?.value || '').trim(),
+        street: (document.getElementById('bling-nfe-addr-street')?.value || '').trim(),
+        number: (document.getElementById('bling-nfe-addr-number')?.value || '').trim(),
+        neighborhood: (document.getElementById('bling-nfe-addr-neighborhood')?.value || '').trim(),
+        complement: (document.getElementById('bling-nfe-addr-complement')?.value || '').trim(),
+        city: (document.getElementById('bling-nfe-addr-city')?.value || '').trim(),
+        state: (document.getElementById('bling-nfe-addr-state')?.value || '').trim().toUpperCase()
+      },
+      transport: {
+        frete_por_conta: parseInt(document.getElementById('bling-nfe-frete-conta')?.value, 10) || 0,
+        carrier_name: (document.getElementById('bling-nfe-carrier')?.value || '').trim(),
+        total_volumes: currentBlingModalPreview?.shipment?.total_volumes || 1,
+        total_weight: currentBlingModalPreview?.shipment?.total_weight || 0.3
+      },
+      items,
+      observations: (document.getElementById('bling-nfe-obs')?.value || '').trim()
+    };
+
+    const res = await fetch(`/api/bling/shipments/${shipmentId}/emit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao emitir NF-e no Bling.');
+
+    if (typeof showToast === 'function') {
+      showToast(data.message || 'NF-e processada no Bling!', data.partial_warning ? 'warning' : 'success');
+    }
+
+    if (data.nf) {
+      renderBlingExistingNfBox({
+        bling_nfe_id: data.nf.bling_nfe_id,
+        nf_number: data.nf.nf_number,
+        nf_serie: data.nf.nf_serie,
+        nf_key: data.nf.nf_key,
+        nf_url: data.nf.nf_url,
+        nf_xml_url: data.nf.nf_xml_url,
+        nf_status: data.nf.nf_status,
+        nf_error: data.partial_warning || ''
+      }, shipmentId);
+
+      if (data.nf.nf_status === 'autorizada') {
+        const emitActionsEl = document.getElementById('bling-nfe-emit-actions');
+        const formSectionEl = document.getElementById('bling-nfe-form-section');
+        if (emitActionsEl) emitActionsEl.style.display = 'none';
+        if (formSectionEl) formSectionEl.style.display = 'none';
+      }
+    }
+
+    if (typeof loadShipments === 'function') loadShipments();
+    if (typeof loadProducts === 'function') loadProducts();
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+    else alert(err.message);
+  } finally {
+    if (btnDraft) btnDraft.disabled = false;
+    if (btnEmit) {
+      btnEmit.disabled = false;
+      btnEmit.textContent = 'Emitir e Transmitir na SEFAZ';
+    }
+  }
+}
+window.submitBlingNfeEmission = submitBlingNfeEmission;
+
+async function sendExistingBlingNfeToSefaz(shipmentId) {
+  try {
+    if (typeof showToast === 'function') showToast('Transmitindo NF-e para a SEFAZ via Bling...', 'info');
+    const res = await fetch(`/api/bling/shipments/${shipmentId}/send-sefaz`, { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) {
+      if (data.nf) renderBlingExistingNfBox({ ...data.nf, nf_error: data.error }, shipmentId);
+      throw new Error(data.error || 'Erro ao transmitir NF-e.');
+    }
+    if (typeof showToast === 'function') showToast(data.message || 'NF-e transmitida!', 'success');
+    if (data.nf) {
+      renderBlingExistingNfBox(data.nf, shipmentId);
+      if (data.nf.nf_status === 'autorizada') {
+        const emitActionsEl = document.getElementById('bling-nfe-emit-actions');
+        const formSectionEl = document.getElementById('bling-nfe-form-section');
+        if (emitActionsEl) emitActionsEl.style.display = 'none';
+        if (formSectionEl) formSectionEl.style.display = 'none';
+      }
+    }
+    if (typeof loadShipments === 'function') loadShipments();
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+    else alert(err.message);
+  }
+}
+window.sendExistingBlingNfeToSefaz = sendExistingBlingNfeToSefaz;
+
+async function syncBlingNfeStatus(shipmentId) {
+  try {
+    const res = await fetch(`/api/bling/shipments/${shipmentId}/sync`, { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao sincronizar NF-e no Bling.');
+
+    if (typeof showToast === 'function') showToast(data.message || 'NF-e atualizada!', 'success');
+    if (data.nf) {
+      renderBlingExistingNfBox(data.nf, shipmentId);
+      if (data.nf.nf_status === 'autorizada') {
+        const emitActionsEl = document.getElementById('bling-nfe-emit-actions');
+        const formSectionEl = document.getElementById('bling-nfe-form-section');
+        if (emitActionsEl) emitActionsEl.style.display = 'none';
+        if (formSectionEl) formSectionEl.style.display = 'none';
+      }
+    }
+    if (typeof loadShipments === 'function') loadShipments();
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+    else alert(err.message);
+  }
+}
+window.syncBlingNfeStatus = syncBlingNfeStatus;

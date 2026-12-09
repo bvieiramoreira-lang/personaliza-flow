@@ -9,9 +9,10 @@ function tenantMiddleware(req, res, next) {
   const decoded = verifyToken(authHeader);
   req.user = decoded;
 
-  // Rotas públicas/externas que possuem autenticação própria (Login e API Externa v1 via X-API-Key)
+  // Rotas públicas/externas que possuem autenticação própria (Login, OAuth callback Bling e API Externa v1 via X-API-Key)
   const isPublicAuthRoute =
     reqPath === '/api/auth/login' ||
+    reqPath === '/api/bling/callback' ||
     reqPath.startsWith('/api/integrations/v1');
 
   if (isApiRoute && !isPublicAuthRoute && (!decoded || !decoded.id)) {

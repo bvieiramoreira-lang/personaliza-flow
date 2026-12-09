@@ -58,9 +58,12 @@ db.serialize(() => {
     }
   });
 
-  // Migration de segurança para order_number e client_id
+  // Migration de segurança para order_number, client_id e dados fiscais (NF-e Bling)
   db.run("ALTER TABLE products ADD COLUMN order_number TEXT", () => {});
   db.run("ALTER TABLE products ADD COLUMN client_id INTEGER REFERENCES clients(id)", () => {});
+  db.run("ALTER TABLE products ADD COLUMN ncm TEXT DEFAULT ''", () => {});
+  db.run("ALTER TABLE products ADD COLUMN fiscal_unit_value REAL DEFAULT 0", () => {});
+  db.run("ALTER TABLE products ADD COLUMN fiscal_origin INTEGER DEFAULT 0", () => {});
   db.run("ALTER TABLE clients ADD COLUMN avatar_url TEXT", () => {});
   db.run("ALTER TABLE clients ADD COLUMN parent_client_id INTEGER REFERENCES clients(id)", () => {});
   db.run("ALTER TABLE clients ADD COLUMN branch_number TEXT", () => {});
@@ -366,10 +369,18 @@ db.serialize(() => {
   db.run(`ALTER TABLE shipments ADD COLUMN stock_restored INTEGER DEFAULT 0`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN cancel_reason TEXT`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN canceled_at DATETIME`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN nf_key TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN nf_serie TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN nf_status TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN nf_xml_url TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN bling_nfe_id TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN nf_error TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN nf_issued_at DATETIME`, () => {});
 
   // Índices não-destrutivos para carregamento em lote e idempotência de integração
   db.run(`CREATE INDEX IF NOT EXISTS idx_shipments_client_ext_order ON shipments(client_id, external_order_id)`, () => {});
   db.run(`CREATE INDEX IF NOT EXISTS idx_shipments_me_order_id ON shipments(melhor_envio_order_id)`, () => {});
+  db.run(`CREATE INDEX IF NOT EXISTS idx_shipments_bling_nfe_id ON shipments(bling_nfe_id)`, () => {});
   db.run(`CREATE INDEX IF NOT EXISTS idx_shipment_items_shipment_id ON shipment_items(shipment_id)`, () => {});
   db.run(`CREATE INDEX IF NOT EXISTS idx_shipment_packages_shipment_id ON shipment_packages(shipment_id)`, () => {});
 

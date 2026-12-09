@@ -99,6 +99,9 @@ router.post('/', (req, res) => {
     unit_width,
     unit_length,
     unit_measure,
+    ncm,
+    fiscal_unit_value,
+    fiscal_origin,
     max_qty_per_box,
     box_weight,
     box_height,
@@ -115,12 +118,18 @@ router.post('/', (req, res) => {
   const rawStock = req.body.stock_qty;
   const parsedStock = (rawStock !== undefined && rawStock !== null && rawStock !== '') ? parseInt(rawStock, 10) : 100;
   const stockQty = isNaN(parsedStock) ? 100 : parsedStock;
+  const cleanNcm = String(ncm || '').trim();
+  const parsedFiscalVal = parseFloat(String(fiscal_unit_value ?? '').replace(',', '.'));
+  const fiscalUnitVal = (!isNaN(parsedFiscalVal) && parsedFiscalVal >= 0) ? parsedFiscalVal : 0;
+  const parsedFiscalOrig = parseInt(fiscal_origin ?? 0, 10);
+  const fiscalOriginVal = (!isNaN(parsedFiscalOrig) && parsedFiscalOrig >= 0 && parsedFiscalOrig <= 8) ? parsedFiscalOrig : 0;
 
   const insertProduct = `
     INSERT INTO products (
       client_id, code, name, order_number, description, image_url, stock_qty,
-      unit_weight, unit_height, unit_width, unit_length, unit_measure
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      unit_weight, unit_height, unit_width, unit_length, unit_measure,
+      ncm, fiscal_unit_value, fiscal_origin
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 
   db.run(
@@ -137,7 +146,10 @@ router.post('/', (req, res) => {
       parseFloat(unit_height) || 0,
       parseFloat(unit_width) || 0,
       parseFloat(unit_length) || 0,
-      unit_measure || 'un'
+      unit_measure || 'un',
+      cleanNcm,
+      fiscalUnitVal,
+      fiscalOriginVal
     ],
     function (err) {
       if (err) {
@@ -199,6 +211,9 @@ router.put('/:id', (req, res) => {
       unit_width,
       unit_length,
       unit_measure,
+      ncm,
+      fiscal_unit_value,
+      fiscal_origin,
       max_qty_per_box,
       box_weight,
       box_height,
@@ -208,6 +223,11 @@ router.put('/:id', (req, res) => {
 
     const rawStock = req.body.stock_qty;
     const parsedStock = (rawStock !== undefined && rawStock !== null && rawStock !== '') ? parseInt(rawStock, 10) : null;
+    const cleanNcm = ncm !== undefined ? String(ncm || '').trim() : undefined;
+    const parsedFiscalVal = fiscal_unit_value !== undefined ? parseFloat(String(fiscal_unit_value).replace(',', '.')) : NaN;
+    const fiscalUnitVal = (!isNaN(parsedFiscalVal) && parsedFiscalVal >= 0) ? parsedFiscalVal : 0;
+    const parsedFiscalOrig = parseInt(fiscal_origin ?? 0, 10);
+    const fiscalOriginVal = (!isNaN(parsedFiscalOrig) && parsedFiscalOrig >= 0 && parsedFiscalOrig <= 8) ? parsedFiscalOrig : 0;
 
     let updateProduct;
     let updateParams;
@@ -217,7 +237,8 @@ router.put('/:id', (req, res) => {
       updateProduct = `
         UPDATE products SET
           code = ?, name = ?, order_number = ?, description = ?, image_url = ?, stock_qty = ?,
-          unit_weight = ?, unit_height = ?, unit_width = ?, unit_length = ?, unit_measure = ?
+          unit_weight = ?, unit_height = ?, unit_width = ?, unit_length = ?, unit_measure = ?,
+          ncm = COALESCE(?, ncm), fiscal_unit_value = ?, fiscal_origin = ?
         WHERE id = ?
       `;
       updateParams = [
@@ -232,13 +253,17 @@ router.put('/:id', (req, res) => {
         parseFloat(unit_width) || 0,
         parseFloat(unit_length) || 0,
         unit_measure || 'un',
+        cleanNcm !== undefined ? cleanNcm : null,
+        fiscalUnitVal,
+        fiscalOriginVal,
         productId
       ];
     } else {
       updateProduct = `
         UPDATE products SET
           code = ?, name = ?, order_number = ?, description = ?, image_url = ?,
-          unit_weight = ?, unit_height = ?, unit_width = ?, unit_length = ?, unit_measure = ?
+          unit_weight = ?, unit_height = ?, unit_width = ?, unit_length = ?, unit_measure = ?,
+          ncm = COALESCE(?, ncm), fiscal_unit_value = ?, fiscal_origin = ?
         WHERE id = ?
       `;
       updateParams = [
@@ -252,6 +277,9 @@ router.put('/:id', (req, res) => {
         parseFloat(unit_width) || 0,
         parseFloat(unit_length) || 0,
         unit_measure || 'un',
+        cleanNcm !== undefined ? cleanNcm : null,
+        fiscalUnitVal,
+        fiscalOriginVal,
         productId
       ];
     }

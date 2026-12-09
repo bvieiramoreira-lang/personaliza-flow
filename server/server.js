@@ -13,6 +13,7 @@ const addressesRouter = require('./routes/addresses');
 const billingRouter = require('./routes/billing');
 const storeRouter = require('./routes/store');
 const integrationsRouter = require('./routes/integrations');
+const blingRouter = require('./routes/bling');
 const { seedDatabase } = require('./seed');
 const tenantMiddleware = require('./middleware/tenant');
 
@@ -96,6 +97,7 @@ app.use('/api/addresses', addressesRouter);
 app.use('/api/billing', billingRouter);
 app.use('/api/store', storeRouter);
 app.use('/api/integrations', integrationsRouter);
+app.use('/api/bling', blingRouter);
 
 // Inicializar banco com dados de exemplo se estiver vazio
 seedDatabase();

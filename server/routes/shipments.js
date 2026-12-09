@@ -622,7 +622,7 @@ router.post('/melhor-envio/cart', async (req, res) => {
     );
 
     const allItems = await dbAllAsync(
-      `SELECT si.*, p.code AS product_code, p.name AS product_name
+      `SELECT si.*, p.code AS product_code, p.name AS product_name, p.ncm, p.fiscal_unit_value
        FROM shipment_items si
        LEFT JOIN products p ON si.product_id = p.id
        WHERE si.shipment_id IN (${placeholders})`,
@@ -666,14 +666,18 @@ router.post('/melhor-envio/cart', async (req, res) => {
         }
 
         try {
+          const effectiveInvoiceKey = (invoice_key && String(invoice_key).replace(/\D/g, '').length === 44)
+            ? String(invoice_key).replace(/\D/g, '')
+            : (s.nf_key && String(s.nf_key).replace(/\D/g, '').length === 44 ? String(s.nf_key).replace(/\D/g, '') : '');
+
           const meRes = await addShipmentToCart({
             shipment: s,
             items: itemsByShip.get(s.id) || [],
             packages: pkgsByShip.get(s.id) || [],
             config,
             preferredServiceId: effectiveServiceId,
-            nonCommercial: useNonCommercial,
-            invoiceKey: invoice_key,
+            nonCommercial: effectiveInvoiceKey ? false : useNonCommercial,
+            invoiceKey: effectiveInvoiceKey,
             unitaryFallbackValue: effectiveUnitVal
           });
 
@@ -1172,7 +1176,7 @@ router.get('/:id', (req, res) => {
 
       // Buscar Itens
       const itemsQuery = `
-        SELECT si.*, p.code as product_code, p.name as product_name, p.image_url
+        SELECT si.*, p.code as product_code, p.name as product_name, p.image_url, p.ncm, p.fiscal_unit_value, p.fiscal_origin
         FROM shipment_items si
         JOIN products p ON si.product_id = p.id
         WHERE si.shipment_id = ?

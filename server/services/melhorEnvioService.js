@@ -358,11 +358,15 @@ async function addShipmentToCart({
   }
 
   const productsPayload = (Array.isArray(items) && items.length > 0)
-    ? items.map(it => ({
-        name: String(it.product_name || it.product_code || 'Brinde Personalizado').slice(0, 120),
-        quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
-        unitary_value: Number(unitaryFallbackValue) || 10.0
-      }))
+    ? items.map(it => {
+        const prodFiscalVal = parseFloat(it.fiscal_unit_value);
+        const effVal = (!isNaN(prodFiscalVal) && prodFiscalVal > 0) ? prodFiscalVal : (Number(unitaryFallbackValue) || 10.0);
+        return {
+          name: String(it.product_name || it.product_code || 'Brinde Personalizado').slice(0, 120),
+          quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
+          unitary_value: Number(effVal.toFixed(2))
+        };
+      })
     : [{
         name: 'Pedido Personaliza Flow',
         quantity: 1,

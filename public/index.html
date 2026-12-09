@@ -1393,7 +1393,7 @@
             </div>
 
             <!-- BLOCO 3: EMBALAGEM / CAIXA MASTER (CÁLCULO DE FRETE) -->
-            <div style="margin-bottom: 1.5rem; padding-bottom: 0.5rem;">
+            <div style="margin-bottom: 2rem; padding-bottom: 1.75rem; border-bottom: 1px solid var(--border-color);">
               <h3 style="color: var(--primary); font-size: 1rem; font-weight: 700; margin-bottom: 1.25rem;">
                 3. Regra de Embalagem / Caixa Master (Cálculo de Frete)
               </h3>
@@ -1418,6 +1418,35 @@
                 <div class="form-group">
                   <label for="prod-box-length">Comp. Caixa (cm) <span style="color: #ef4444;">*</span></label>
                   <input type="number" id="prod-box-length" step="0.1" placeholder="40" required>
+                </div>
+              </div>
+            </div>
+
+            <!-- BLOCO 4: DADOS FISCAIS (NF-E REMESSA DE BRINDE - BLING) -->
+            <div style="margin-bottom: 1.5rem; padding-bottom: 0.5rem;">
+              <h3 style="color: var(--primary); font-size: 1rem; font-weight: 700; margin-bottom: 0.35rem;">
+                4. Dados Fiscais (NF-e Remessa de Brinde — Bling)
+              </h3>
+              <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0 0 1rem 0;">
+                Opcional: se deixado em branco, o sistema utilizará o NCM e o Valor Unitário padrão configurados na integração com o Bling.
+              </p>
+
+              <div class="form-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem;">
+                <div class="form-group">
+                  <label for="prod-ncm">NCM (8 dígitos)</label>
+                  <input type="text" id="prod-ncm" maxlength="10" placeholder="Ex: 3926.90.90">
+                </div>
+                <div class="form-group">
+                  <label for="prod-fiscal-unit-value">Valor Unitário Fiscal (R$)</label>
+                  <input type="number" id="prod-fiscal-unit-value" step="0.01" min="0" placeholder="Ex: 15.00">
+                </div>
+                <div class="form-group">
+                  <label for="prod-fiscal-origin">Origem da Mercadoria</label>
+                  <select id="prod-fiscal-origin" style="width: 100%; padding: 0.65rem 0.85rem; border: 1px solid var(--border-color); border-radius: 8px; font-size: 0.88rem; background: #fff;">
+                    <option value="0">0 — Nacional</option>
+                    <option value="1">1 — Estrangeira (Importação direta)</option>
+                    <option value="2">2 — Estrangeira (Adquirida no mercado interno)</option>
+                  </select>
                 </div>
               </div>
             </div>
@@ -1655,6 +1684,105 @@
             <div class="form-group" style="margin: 0; grid-column: 1 / -1; margin-top: 0.25rem;">
               <button type="submit" class="btn btn-primary" style="font-weight: 700; padding: 0.65rem 1.4rem;">
                 Salvar Dados do Remetente
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Card 4: Integração Bling (API v3) — Emissão de NF-e de Remessa de Brinde -->
+        <div class="card" style="max-width: 1120px; margin-top: 1.5rem;">
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem;">
+            <div>
+              <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--text-primary); margin: 0;">
+                Emissão de NF-e — Integração Bling (API v3)
+              </h3>
+              <p style="color: var(--text-muted); font-size: 0.82rem; margin: 0.25rem 0 0 0;">
+                Conecte sua conta Bling para emitir NF-e de Remessa de Brinde direto da lista de remessas (com DANFE e chave de 44 dígitos integrada automaticamente ao Melhor Envio).
+              </p>
+            </div>
+            <span id="badge-bling-status" style="font-size: 0.76rem; font-weight: 700; padding: 0.28rem 0.75rem; border-radius: 999px; background: #f1f5f9; color: #475569;">
+              Verificando...
+            </span>
+          </div>
+
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.85rem 1rem; margin-bottom: 1.1rem; font-size: 0.8rem; color: #334155; line-height: 1.5;">
+            <strong>Como conectar (1 vez só):</strong>
+            1) No Bling, acesse <em>Central de Extensões / Desenvolvedor → Criar Aplicativo (Privado)</em> e habilite os escopos de <strong>Notas Fiscais Eletrônicas (NF-e)</strong> e <strong>Naturezas de Operação</strong>;
+            2) Cole o <strong>Link de Redirecionamento (Callback)</strong> abaixo no app do Bling;
+            3) Copie o <strong>Client ID</strong> e o <strong>Client Secret</strong> aqui, salve e clique em <strong>Conectar com Bling</strong>.
+            <div style="display: flex; gap: 0.5rem; align-items: center; margin-top: 0.6rem; flex-wrap: wrap;">
+              <label for="input-bling-callback-url" style="font-size: 0.74rem; font-weight: 700; color: #475569; margin: 0;">Callback URL:</label>
+              <input type="text" id="input-bling-callback-url" readonly style="flex: 1; min-width: 260px; font-family: monospace; font-size: 0.76rem; padding: 0.35rem 0.6rem; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; color: #0f172a;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="copyBlingCallbackUrl()" style="background: #fff; border: 1px solid #cbd5e1; color: #334155; font-weight: 700;">Copiar URL</button>
+            </div>
+          </div>
+
+          <form id="form-bling-settings" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.9rem;">
+            <div class="form-group" style="margin: 0;">
+              <label for="input-bling-client-id">Client ID (Bling API v3)</label>
+              <input type="text" id="input-bling-client-id" placeholder="Cole o Client ID do aplicativo Bling" style="font-family: monospace; font-size: 0.82rem;">
+            </div>
+
+            <div class="form-group" style="margin: 0;">
+              <label for="input-bling-client-secret">Client Secret (Bling API v3)</label>
+              <input type="password" id="input-bling-client-secret" placeholder="Cole o Client Secret do aplicativo Bling" style="font-family: monospace; font-size: 0.82rem;">
+            </div>
+
+            <div class="form-group" style="margin: 0; grid-column: 1 / -1; display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; padding-bottom: 0.9rem; border-bottom: 1px solid #e2e8f0;">
+              <button type="button" class="btn btn-secondary" onclick="connectBlingOAuth()" style="background: #59338f; border: 1px solid #59338f; color: #ffffff; font-weight: 700;">
+                Conectar com Bling (OAuth)
+              </button>
+              <button type="button" class="btn btn-secondary" onclick="loadBlingNaturezasFromApi(true)" style="background: #ffffff; border: 1px solid #cbd5e1; color: #334155; font-weight: 700;">
+                Carregar Naturezas de Operação do Bling
+              </button>
+              <button type="button" id="btn-bling-disconnect" class="btn btn-secondary hidden" onclick="disconnectBlingAccount()" style="background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-weight: 700;">
+                Desconectar Bling
+              </button>
+            </div>
+
+            <div class="form-group" style="margin: 0; grid-column: span 2;">
+              <label for="select-bling-natureza">Natureza de Operação Padrão (Ex: Remessa de Brinde — CFOP 5910/6910)</label>
+              <select id="select-bling-natureza" style="width: 100%; padding: 0.6rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; font-size: 0.84rem; background: #fff; font-weight: 600;">
+                <option value="">— Conecte o Bling e clique em "Carregar Naturezas" —</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin: 0;">
+              <label for="input-bling-default-ncm">NCM Padrão (se produto não tiver)</label>
+              <input type="text" id="input-bling-default-ncm" maxlength="10" placeholder="Ex: 3926.90.90" value="3926.90.90">
+            </div>
+
+            <div class="form-group" style="margin: 0;">
+              <label for="input-bling-default-unit-value">Valor Unitário Padrão NF-e (R$)</label>
+              <input type="number" id="input-bling-default-unit-value" step="0.01" min="0.01" value="10.00" placeholder="10.00">
+            </div>
+
+            <div class="form-group" style="margin: 0;">
+              <label for="select-bling-default-origin">Origem Padrão dos Brindes</label>
+              <select id="select-bling-default-origin" style="width: 100%; padding: 0.6rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; font-size: 0.84rem; background: #fff;">
+                <option value="0">0 — Nacional</option>
+                <option value="1">1 — Estrangeira (Importação direta)</option>
+                <option value="2">2 — Estrangeira (Mercado interno)</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin: 0;">
+              <label for="select-bling-default-frete">Modalidade de Frete na NF-e</label>
+              <select id="select-bling-default-frete" style="width: 100%; padding: 0.6rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; font-size: 0.84rem; background: #fff;">
+                <option value="0">0 — Por conta do Remetente (CIF)</option>
+                <option value="1">1 — Por conta do Destinatário (FOB)</option>
+                <option value="9">9 — Sem Ocorrência de Transporte</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin: 0; grid-column: 1 / -1;">
+              <label for="input-bling-default-obs">Observações / Informações Complementares Padrão da NF-e</label>
+              <input type="text" id="input-bling-default-obs" placeholder="Ex: Remessa de brindes promocionais sem valor comercial." value="Remessa de brindes promocionais sem valor comercial.">
+            </div>
+
+            <div class="form-group" style="margin: 0; grid-column: 1 / -1; margin-top: 0.25rem;">
+              <button type="submit" class="btn btn-primary" style="font-weight: 700; padding: 0.65rem 1.4rem;">
+                Salvar Configurações do Bling
               </button>
             </div>
           </form>
@@ -3567,6 +3695,181 @@ Headers:
     </div>
   </div>
 
-  <script src="js/app.js?v=1803500006"></script>
+  <!-- MODAL: CONFERÊNCIA RÁPIDA & EMISSÃO DE NF-E (BLING API V3) -->
+  <div id="modal-bling-nfe" class="modal-backdrop hidden">
+    <div class="modal-content" style="max-width: 820px; max-height: 92vh; overflow-y: auto;">
+      <div class="modal-header">
+        <div>
+          <h2 class="card-title" id="bling-nfe-modal-title" style="margin: 0;">Emitir NF-e de Remessa de Brinde (Bling)</h2>
+          <div id="bling-nfe-modal-subtitle" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">Confira os dados abaixo e transmita em 1 clique para a SEFAZ via Bling.</div>
+        </div>
+        <button class="modal-close" onclick="closeModal('modal-bling-nfe')">&times;</button>
+      </div>
+
+      <input type="hidden" id="bling-nfe-shipment-id">
+
+      <!-- Carregando -->
+      <div id="bling-nfe-loading" style="text-align: center; padding: 2rem; color: #64748b; font-size: 0.88rem;">
+        Carregando dados da remessa e configurações fiscais...
+      </div>
+
+      <div id="bling-nfe-body" class="hidden">
+        <!-- Status de NF-e já existente / Resultado da emissão -->
+        <div id="bling-nfe-existing-box" class="hidden" style="margin-bottom: 1rem; padding: 0.9rem 1rem; border-radius: 10px; border: 1px solid #86efac; background: #f0fdf4;"></div>
+
+        <!-- Alertas de conferência -->
+        <div id="bling-nfe-warnings" class="hidden" style="margin-bottom: 1rem; padding: 0.75rem 0.95rem; border-radius: 8px; border: 1px solid #fde68a; background: #fffbeb; color: #92400e; font-size: 0.8rem; line-height: 1.5;"></div>
+
+        <!-- Formulário de Conferência Rápida -->
+        <div id="bling-nfe-form-section">
+          <!-- Bloco 1: Destinatário & Endereço -->
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0.95rem; margin-bottom: 0.95rem;">
+            <div style="font-size: 0.82rem; font-weight: 800; color: var(--primary); margin-bottom: 0.7rem;">
+              1. Destinatário & Endereço de Entrega
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.65rem;">
+              <div class="form-group" style="margin: 0; grid-column: span 2;">
+                <label style="font-size: 0.73rem;">Nome / Razão Social *</label>
+                <input type="text" id="bling-nfe-rec-name" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">CPF ou CNPJ *</label>
+                <input type="text" id="bling-nfe-rec-doc" placeholder="Somente números" style="height: 36px; font-size: 0.82rem; font-family: monospace;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">Contribuinte ICMS</label>
+                <select id="bling-nfe-rec-ind-ie" onchange="toggleBlingIeField()" style="width: 100%; height: 36px; border: 1px solid var(--border-color); border-radius: 6px; padding: 0 0.5rem; font-size: 0.8rem; background: #fff;">
+                  <option value="9">9 — Não contribuinte (PF / padrão)</option>
+                  <option value="2">2 — Contribuinte Isento</option>
+                  <option value="1">1 — Contribuinte ICMS (informar IE)</option>
+                </select>
+              </div>
+              <div class="form-group hidden" id="bling-nfe-rec-ie-wrap" style="margin: 0;">
+                <label style="font-size: 0.73rem;">Inscrição Estadual (IE)</label>
+                <input type="text" id="bling-nfe-rec-ie" placeholder="Número da IE" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">Telefone</label>
+                <input type="text" id="bling-nfe-rec-phone" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">E-mail</label>
+                <input type="email" id="bling-nfe-rec-email" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">CEP *</label>
+                <input type="text" id="bling-nfe-addr-cep" maxlength="9" style="height: 36px; font-size: 0.82rem; font-family: monospace;">
+              </div>
+              <div class="form-group" style="margin: 0; grid-column: span 2;">
+                <label style="font-size: 0.73rem;">Logradouro / Rua *</label>
+                <input type="text" id="bling-nfe-addr-street" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">Número *</label>
+                <input type="text" id="bling-nfe-addr-number" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">Bairro *</label>
+                <input type="text" id="bling-nfe-addr-neighborhood" placeholder="Ex: Centro" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">Complemento</label>
+                <input type="text" id="bling-nfe-addr-complement" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">Cidade *</label>
+                <input type="text" id="bling-nfe-addr-city" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">UF *</label>
+                <input type="text" id="bling-nfe-addr-state" maxlength="2" style="height: 36px; font-size: 0.82rem; text-transform: uppercase;">
+              </div>
+            </div>
+          </div>
+
+          <!-- Bloco 2: Itens & Dados Fiscais -->
+          <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0.95rem; margin-bottom: 0.95rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem; flex-wrap: wrap; gap: 0.5rem;">
+              <div style="font-size: 0.82rem; font-weight: 800; color: var(--primary);">
+                2. Itens da Remessa (NCM & Valor Fiscal)
+              </div>
+              <div id="bling-nfe-items-total" style="font-size: 0.84rem; font-weight: 800; color: #0f172a;">
+                Total dos Produtos: R$ 0,00
+              </div>
+            </div>
+            <div style="overflow-x: auto;">
+              <table style="width: 100%; border-collapse: collapse; font-size: 0.78rem;">
+                <thead>
+                  <tr style="background: #f8fafc; border-bottom: 1px solid #e2e8f0; text-align: left;">
+                    <th style="padding: 0.45rem 0.5rem;">SKU / Produto</th>
+                    <th style="padding: 0.45rem 0.5rem; width: 64px;">Qtd</th>
+                    <th style="padding: 0.45rem 0.5rem; width: 120px;">NCM (8 díg.)</th>
+                    <th style="padding: 0.45rem 0.5rem; width: 110px;">Vlr Unit. (R$)</th>
+                    <th style="padding: 0.45rem 0.5rem; width: 92px; text-align: right;">Subtotal</th>
+                  </tr>
+                </thead>
+                <tbody id="bling-nfe-items-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Bloco 3: Natureza de Operação, Transporte & Observações -->
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0.95rem; margin-bottom: 0.95rem;">
+            <div style="font-size: 0.82rem; font-weight: 800; color: var(--primary); margin-bottom: 0.7rem;">
+              3. Operação Fiscal & Transporte
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.65rem;">
+              <div class="form-group" style="margin: 0; grid-column: span 2;">
+                <label style="font-size: 0.73rem;">Natureza de Operação (Bling) *</label>
+                <div style="display: flex; gap: 0.4rem;">
+                  <select id="bling-nfe-natureza" style="flex: 1; height: 36px; border: 1px solid var(--border-color); border-radius: 6px; padding: 0 0.5rem; font-size: 0.8rem; background: #fff; font-weight: 600;">
+                    <option value="">Carregando naturezas...</option>
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="populateBlingModalNaturezas(true)" style="background: #fff; border: 1px solid #cbd5e1; color: #334155; font-size: 0.74rem; white-space: nowrap;">Atualizar</button>
+                </div>
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">Modalidade do Frete</label>
+                <select id="bling-nfe-frete-conta" style="width: 100%; height: 36px; border: 1px solid var(--border-color); border-radius: 6px; padding: 0 0.5rem; font-size: 0.8rem; background: #fff;">
+                  <option value="0">0 — Por conta do Remetente (CIF)</option>
+                  <option value="1">1 — Por conta do Destinatário (FOB)</option>
+                  <option value="9">9 — Sem Ocorrência de Transporte</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label style="font-size: 0.73rem;">Transportadora</label>
+                <input type="text" id="bling-nfe-carrier" style="height: 36px; font-size: 0.82rem;">
+              </div>
+              <div class="form-group" style="margin: 0; grid-column: 1 / -1;">
+                <label style="font-size: 0.73rem;">Informações Complementares / Observações</label>
+                <input type="text" id="bling-nfe-obs" style="height: 36px; font-size: 0.82rem;">
+              </div>
+            </div>
+            <label style="display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.78rem; font-weight: 600; color: #334155; cursor: pointer; margin-top: 0.7rem;">
+              <input type="checkbox" id="bling-nfe-save-back" checked style="width: 15px; height: 15px;">
+              <span>Salvar CPF/CNPJ na remessa e NCM/Valor nos produtos automaticamente para as próximas emissões</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Barra de Ações do Modal -->
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem; border-top: 1px solid #e2e8f0; padding-top: 0.85rem;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-bling-nfe')" style="background: #ffffff; border: 1px solid #cbd5e1; color: #334155;">
+            Fechar
+          </button>
+          <div id="bling-nfe-emit-actions" style="display: flex; gap: 0.55rem; flex-wrap: wrap;">
+            <button type="button" id="btn-bling-create-draft" class="btn btn-secondary btn-sm" onclick="submitBlingNfeEmission(false)" style="background: #ffffff; border: 1px solid #cbd5e1; color: #334155; font-weight: 700; padding: 0.5rem 0.9rem;">
+              Só Salvar Rascunho no Bling
+            </button>
+            <button type="button" id="btn-bling-emit-sefaz" class="btn btn-primary btn-sm" onclick="submitBlingNfeEmission(true)" style="background: #16a34a; border: 1px solid #15803d; color: #ffffff; font-weight: 700; padding: 0.5rem 1.05rem;">
+              Emitir e Transmitir na SEFAZ
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/app.js?v=1803500007"></script>
 </body>
 </html>
