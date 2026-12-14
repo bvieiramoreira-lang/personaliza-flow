@@ -120,7 +120,15 @@ router.post('/quote', async (req, res) => {
         }
 
         const itemsWithRules = rows.map(r => ({
-          product: { id: r.id, code: r.code, name: r.name, unit_weight: r.unit_weight },
+          product: {
+            id: r.id,
+            code: r.code,
+            name: r.name,
+            unit_weight: r.unit_weight,
+            unit_height: r.unit_height,
+            unit_width: r.unit_width,
+            unit_length: r.unit_length
+          },
           rule: {
             max_qty_per_box: r.max_qty_per_box || 1,
             box_weight: r.box_weight || 0.2,
@@ -639,9 +647,23 @@ router.post('/melhor-envio/cart', async (req, res) => {
     );
 
     const allItems = await dbAllAsync(
-      `SELECT si.*, p.code AS product_code, p.name AS product_name, p.ncm, p.fiscal_unit_value
+      `SELECT si.*,
+              p.code AS product_code,
+              p.name AS product_name,
+              p.ncm,
+              p.fiscal_unit_value,
+              p.unit_weight,
+              p.unit_height,
+              p.unit_width,
+              p.unit_length,
+              pr.max_qty_per_box,
+              pr.box_weight,
+              pr.box_height,
+              pr.box_width,
+              pr.box_length
        FROM shipment_items si
        LEFT JOIN products p ON si.product_id = p.id
+       LEFT JOIN packaging_rules pr ON p.id = pr.product_id
        WHERE si.shipment_id IN (${placeholders})`,
       ids
     );
@@ -724,10 +746,65 @@ router.post('/melhor-envio/cart', async (req, res) => {
             nfReused += 1;
           }
 
+          const shipItems = itemsByShip.get(s.id) || [];
+          let packagesForMe = pkgsByShip.get(s.id) || [];
+
+          // Se o Admin não fez override manual de volumes, recalcula pela regra oficial:
+          // 1 unidade -> Dimensões/Peso Unitário; 2+ unidades na mesma remessa -> Caixa Master
+          if (!s.is_manual_override && shipItems.length > 0) {
+            const itemsWithRules = shipItems.map(it => ({
+              product: {
+                id: it.product_id,
+                code: it.product_code,
+                name: it.product_name,
+                unit_weight: it.unit_weight,
+                unit_height: it.unit_height,
+                unit_width: it.unit_width,
+                unit_length: it.unit_length
+              },
+              rule: {
+                max_qty_per_box: it.max_qty_per_box || 1,
+                box_weight: it.box_weight || 0.2,
+                box_height: it.box_height || 10,
+                box_width: it.box_width || 10,
+                box_length: it.box_length || 10
+              },
+              quantity: it.quantity
+            }));
+            const recalc = calculatePackages(itemsWithRules);
+            if (recalc && Array.isArray(recalc.packages) && recalc.packages.length > 0) {
+              packagesForMe = recalc.packages;
+              // Atualizar volumes salvos na remessa para manter consistência com o Melhor Envio
+              await dbRunAsync(`DELETE FROM shipment_packages WHERE shipment_id = ?`, [s.id]);
+              for (let idx = 0; idx < recalc.packages.length; idx += 1) {
+                const pk = recalc.packages[idx];
+                await dbRunAsync(
+                  `INSERT INTO shipment_packages (shipment_id, volume_number, product_id, weight, height, width, length)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                  [
+                    s.id,
+                    idx + 1,
+                    pk.product_id || null,
+                    parseFloat(pk.weight) || 0.3,
+                    parseFloat(pk.height) || 10,
+                    parseFloat(pk.width) || 10,
+                    parseFloat(pk.length) || 10
+                  ]
+                );
+              }
+              await dbRunAsync(
+                `UPDATE shipments SET total_volumes = ?, total_weight = ? WHERE id = ?`,
+                [recalc.total_volumes, recalc.total_weight, s.id]
+              );
+              s.total_volumes = recalc.total_volumes;
+              s.total_weight = recalc.total_weight;
+            }
+          }
+
           const meRes = await addShipmentToCart({
             shipment: s,
-            items: itemsByShip.get(s.id) || [],
-            packages: pkgsByShip.get(s.id) || [],
+            items: shipItems,
+            packages: packagesForMe,
             config,
             preferredServiceId: effectiveServiceId,
             nonCommercial: effectiveInvoiceKey ? false : useNonCommercial,
