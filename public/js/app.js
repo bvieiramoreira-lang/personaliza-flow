@@ -839,7 +839,8 @@ function renderProductsTable(products) {
       <td style="padding: 0.75rem 1rem; font-size: 0.8rem; color: #64748b;">${p.box_length || 0}x${p.box_width || 0}x${p.box_height || 0} cm</td>
       <td style="padding: 0.75rem 1rem;">${p.box_weight || 0} kg</td>
       <td style="padding: 0.75rem 1rem; text-align: center;">
-        <div style="display: flex; gap: 0.35rem; justify-content: center;">
+        <div style="display: flex; gap: 0.35rem; justify-content: center; flex-wrap: wrap;">
+          <button class="btn btn-secondary btn-sm" onclick="openStockEntryModal(${p.id})" title="Lançar Entrada de Estoque" style="padding: 0.25rem 0.55rem; font-size: 0.74rem; background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700;">+ Estoque</button>
           <button class="btn btn-secondary btn-sm" onclick="editProduct(${p.id})" title="Editar Produto" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;">Editar</button>
           <button class="btn btn-danger btn-sm" onclick="deleteProduct(${p.id})" title="Excluir Produto" style="padding: 0.25rem 0.5rem; font-size: 0.75rem; background: #ef4444; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Excluir</button>
         </div>
@@ -924,9 +925,12 @@ function renderMyProductsCatalog(products) {
           <h3 class="product-card-title">${p.name}</h3>
           <p class="product-card-desc">${p.description || 'Produto personalizado em estoque no centro de distribuição.'}</p>
           
-          <div class="product-card-stock">
-            <span style="color: var(--text-muted);">Estoque Disponível:</span>
-            ${stockBadgeHTML}
+          <div class="product-card-stock" style="display: flex; justify-content: space-between; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+            <div>
+              <span style="color: var(--text-muted);">Estoque Disponível:</span>
+              ${stockBadgeHTML}
+            </div>
+            ${currentRole === 'admin' ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openStockEntryModal(${p.id})" style="padding: 0.2rem 0.55rem; font-size: 0.72rem; background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700;">+ Lançar Estoque</button>` : ''}
           </div>
 
           <div class="product-card-specs">
@@ -1062,8 +1066,11 @@ function renderProductsTable(products) {
         <td>${bLen}x${bWid}x${bHei} cm</td>
         <td>${bWeight.toFixed(3)} kg</td>
         <td>
-          <button class="btn btn-secondary btn-sm" onclick="editProduct(${p.id})">Editar</button>
-          <button class="btn btn-danger btn-sm" onclick="deleteProduct(${p.id})">Excluir</button>
+          <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
+            <button class="btn btn-secondary btn-sm" onclick="openStockEntryModal(${p.id})" style="background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700;">Lançar Estoque</button>
+            <button class="btn btn-secondary btn-sm" onclick="editProduct(${p.id})">Editar</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteProduct(${p.id})">Excluir</button>
+          </div>
         </td>
       </tr>
     `;
@@ -3763,7 +3770,7 @@ function initFormEvents() {
 
     const rawStockInput = document.getElementById('prod-stock-qty')?.value;
     const parsedStockVal = parseInt(rawStockInput, 10);
-    const stockQtyVal = !isNaN(parsedStockVal) ? Math.max(0, parsedStockVal) : 100;
+    const stockQtyVal = !isNaN(parsedStockVal) ? parsedStockVal : 0;
 
     const payload = {
       client_id: targetClientId,
@@ -3935,6 +3942,7 @@ async function openProductForm(productId = null, targetClientId = null) {
 
     if (titleEl) titleEl.textContent = 'Editar Produto & Regra Logística';
     if (subtitleEl) subtitleEl.textContent = `Ajustando dimensões e regras de embalagem do produto: ${p.name} (${p.code})`;
+    document.getElementById('btn-form-open-stock-entry')?.classList.remove('hidden');
   } else {
     // MODO NOVO PRODUTO
     const defaultClientId = targetClientId || activeManagingClientId || null;
@@ -3953,6 +3961,7 @@ async function openProductForm(productId = null, targetClientId = null) {
 
     if (titleEl) titleEl.textContent = targetClientId ? 'Cadastrar Produto para este Cliente' : 'Cadastrar Novo Produto & Regra Logística';
     if (subtitleEl) subtitleEl.textContent = 'Cadastre as dimensões unitárias e regras de caixas/embalagens para cálculo automático de frete e cubagem.';
+    document.getElementById('btn-form-open-stock-entry')?.classList.add('hidden');
   }
 
   switchTab('page-product-form');
@@ -5895,7 +5904,10 @@ async function loadClientProducts(clientId) {
         <td><span class="badge ${sq <= 0 ? '' : 'badge-success'}" style="${badgeStyle}">${sq} un</span></td>
         <td>${p.unit_weight || 0} kg</td>
         <td>
-          <button class="btn btn-secondary btn-sm" onclick="editProduct(${p.id})">Editar</button>
+          <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
+            <button class="btn btn-secondary btn-sm" onclick="openStockEntryModal(${p.id})" style="background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700;">Lançar Estoque</button>
+            <button class="btn btn-secondary btn-sm" onclick="editProduct(${p.id})">Editar</button>
+          </div>
         </td>
       </tr>
     `;
@@ -10299,3 +10311,170 @@ async function clearApprovedClientNfs() {
 }
 window.clearApprovedClientNfs = clearApprovedClientNfs;
 
+
+// ==========================================================================
+// 10. LANÇAMENTO DE ESTOQUE (ENTRADA / COMPENSAÇÃO DE SALDO NEGATIVO)
+// ==========================================================================
+
+async function openStockEntryModal(productId) {
+  if (currentRole !== 'admin') {
+    if (typeof showToast === 'function') showToast('Acesso restrito ao administrador.', 'warning');
+    return;
+  }
+
+  let prod = (cachedProducts || []).find(p => Number(p.id) === Number(productId));
+  if (!prod) {
+    try {
+      const res = await fetch('/api/products');
+      if (res.ok) {
+        const list = await res.json();
+        cachedProducts = Array.isArray(list) ? list : [];
+        prod = cachedProducts.find(p => Number(p.id) === Number(productId));
+      }
+    } catch (_) {}
+  }
+
+  if (!prod) {
+    if (typeof showToast === 'function') showToast('Produto não encontrado.', 'error');
+    return;
+  }
+
+  const currentStock = Number(prod.stock_qty) || 0;
+  document.getElementById('stock-entry-product-id').value = String(prod.id);
+  document.getElementById('stock-entry-current-raw').value = String(currentStock);
+
+  const subEl = document.getElementById('stock-entry-product-subtitle');
+  if (subEl) subEl.textContent = `${prod.name} (SKU: ${prod.code})`;
+
+  const currDisp = document.getElementById('stock-entry-current-display');
+  if (currDisp) {
+    currDisp.textContent = `${currentStock} un`;
+    currDisp.style.color = currentStock <= 0 ? '#dc2626' : '#0f172a';
+  }
+
+  const qtyInput = document.getElementById('stock-entry-qty');
+  const notesInput = document.getElementById('stock-entry-notes');
+  if (qtyInput) qtyInput.value = '';
+  if (notesInput) notesInput.value = '';
+
+  updateStockEntryPreview();
+  openModal('modal-stock-entry');
+  setTimeout(() => qtyInput?.focus(), 60);
+
+  // Carregar histórico recente de lançamentos
+  const histEl = document.getElementById('stock-entry-history-list');
+  if (histEl) {
+    histEl.innerHTML = 'Carregando histórico...';
+    try {
+      const mRes = await fetch(`/api/products/${prod.id}/stock-movements`);
+      const mData = await mRes.json();
+      const list = Array.isArray(mData.movements) ? mData.movements : [];
+      if (list.length === 0) {
+        histEl.innerHTML = '<div style="color:#94a3b8; font-size:0.76rem;">Nenhum lançamento registrado ainda para este produto.</div>';
+      } else {
+        histEl.innerHTML = list.map(m => {
+          const sign = Number(m.quantity_delta) > 0 ? `+${m.quantity_delta}` : `${m.quantity_delta}`;
+          const color = Number(m.quantity_delta) > 0 ? '#15803d' : '#dc2626';
+          const dt = m.created_at ? new Date(m.created_at.replace(' ', 'T') + 'Z').toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+          return `
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem; padding:0.35rem 0; border-bottom:1px dashed #e2e8f0;">
+              <div>
+                <strong style="color:${color};">${sign} un</strong>
+                <span style="color:#64748b;">(${m.previous_stock} → <strong>${m.new_stock}</strong>)</span>
+                ${m.notes ? `<div style="font-size:0.73rem; color:#475569;">${escapeHtml(m.notes)}</div>` : ''}
+              </div>
+              <span style="font-size:0.71rem; color:#94a3b8; white-space:nowrap;">${escapeHtml(dt)}</span>
+            </div>
+          `;
+        }).join('');
+      }
+    } catch (_) {
+      histEl.innerHTML = '<div style="color:#94a3b8;">Não foi possível carregar o histórico.</div>';
+    }
+  }
+}
+window.openStockEntryModal = openStockEntryModal;
+
+function openStockEntryFromProductForm() {
+  const idVal = document.getElementById('modal-product-id')?.value;
+  if (idVal) openStockEntryModal(parseInt(idVal, 10));
+}
+window.openStockEntryFromProductForm = openStockEntryFromProductForm;
+
+function updateStockEntryPreview() {
+  const curr = parseInt(document.getElementById('stock-entry-current-raw')?.value || '0', 10) || 0;
+  const rawDelta = document.getElementById('stock-entry-qty')?.value;
+  const delta = parseInt(rawDelta, 10);
+  const validDelta = isNaN(delta) ? 0 : delta;
+  const nextVal = curr + validDelta;
+
+  const deltaEl = document.getElementById('stock-entry-delta-display');
+  const newEl = document.getElementById('stock-entry-new-display');
+
+  if (deltaEl) {
+    deltaEl.textContent = `${validDelta >= 0 ? '+' : ''}${validDelta} un`;
+    deltaEl.style.color = validDelta < 0 ? '#dc2626' : '#15803d';
+  }
+  if (newEl) {
+    newEl.textContent = `${nextVal} un`;
+    newEl.style.color = nextVal <= 0 ? '#dc2626' : '#59338f';
+  }
+}
+window.updateStockEntryPreview = updateStockEntryPreview;
+
+async function submitStockEntryForm(event) {
+  event.preventDefault();
+  const productId = parseInt(document.getElementById('stock-entry-product-id')?.value, 10);
+  const quantity = parseInt(document.getElementById('stock-entry-qty')?.value, 10);
+  const notes = (document.getElementById('stock-entry-notes')?.value || '').trim();
+  const btn = document.getElementById('btn-submit-stock-entry');
+
+  if (!productId || isNaN(quantity) || quantity === 0) {
+    if (typeof showToast === 'function') showToast('Informe uma quantidade válida diferente de zero.', 'warning');
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Lançando...';
+  }
+
+  try {
+    const res = await fetch(`/api/products/${productId}/stock-entry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ quantity, notes })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao lançar estoque.');
+
+    if (typeof showToast === 'function') {
+      showToast(data.message || 'Estoque lançado com sucesso!', 'success');
+    }
+
+    // Se o formulário de edição deste mesmo produto estiver aberto, atualiza o campo na hora
+    const editingProdId = document.getElementById('modal-product-id')?.value;
+    if (editingProdId && Number(editingProdId) === Number(productId)) {
+      const stockInput = document.getElementById('prod-stock-qty');
+      if (stockInput) stockInput.value = String(data.new_stock);
+    }
+
+    closeModal('modal-stock-entry');
+    if (typeof loadProducts === 'function') await loadProducts();
+    if (typeof activeManagingClientId !== 'undefined' && activeManagingClientId && typeof loadClientProducts === 'function') {
+      await loadClientProducts(activeManagingClientId);
+    }
+    if (typeof loadIntegrationsPanel === 'function' && !document.getElementById('tab-integrations')?.classList.contains('hidden')) {
+      loadIntegrationsPanel(activeIntegrationClientId);
+    }
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+    else alert(err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Confirmar Lançamento';
+    }
+  }
+}
+window.submitStockEntryForm = submitStockEntryForm;

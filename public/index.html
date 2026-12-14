@@ -1363,7 +1363,13 @@
 
                 <div class="form-group">
                   <label for="prod-stock-qty">Estoque Disponível (unidades) <span style="color: #ef4444;">*</span></label>
-                  <input type="number" id="prod-stock-qty" value="100" placeholder="100" required>
+                  <div style="display: flex; gap: 0.45rem; align-items: center;">
+                    <input type="number" id="prod-stock-qty" value="100" placeholder="Ex: 100 ou -5" required style="flex: 1; min-width: 0;">
+                    <button type="button" id="btn-form-open-stock-entry" class="btn btn-secondary btn-sm hidden" onclick="openStockEntryFromProductForm()" style="white-space: nowrap; background: #ecfdf5; border: 1px solid #86efac; color: #15803d; font-weight: 700; padding: 0.55rem 0.7rem;" title="Lançar entrada somando ao saldo atual">
+                      + Lançar Estoque
+                    </button>
+                  </div>
+                  <small style="color: var(--text-muted); font-size: 0.72rem; display: block; margin-top: 0.2rem;">Permite saldo negativo (ex: -1, -5) quando há remessas aguardando produção/reposição.</small>
                 </div>
 
                 <div class="form-group">
@@ -3918,6 +3924,70 @@ Headers:
     </div>
   </div>
 
-  <script src="js/app.js?v=1803500011"></script>
+  <!-- MODAL: LANÇAR ESTOQUE (ENTRADA / REPOSIÇÃO SOMADA AO SALDO ATUAL) -->
+  <div id="modal-stock-entry" class="modal-backdrop hidden">
+    <div class="modal-content" style="max-width: 540px;">
+      <div class="modal-header">
+        <div>
+          <h2 class="card-title" style="margin: 0;">Lançar Estoque</h2>
+          <div id="stock-entry-product-subtitle" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">Produto</div>
+        </div>
+        <button type="button" class="modal-close" onclick="closeModal('modal-stock-entry')">&times;</button>
+      </div>
+
+      <form id="form-stock-entry" onsubmit="submitStockEntryForm(event)">
+        <input type="hidden" id="stock-entry-product-id">
+        <input type="hidden" id="stock-entry-current-raw" value="0">
+
+        <!-- Resumo Visual: Saldo Atual + Entrada = Novo Saldo -->
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.65rem; margin-bottom: 1rem;">
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.65rem 0.75rem; text-align: center;">
+            <div style="font-size: 0.7rem; font-weight: 700; color: #64748b; text-transform: uppercase;">Saldo Atual</div>
+            <strong id="stock-entry-current-display" style="font-size: 1.15rem; color: #0f172a;">0 un</strong>
+          </div>
+          <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 0.65rem 0.75rem; text-align: center;">
+            <div style="font-size: 0.7rem; font-weight: 700; color: #15803d; text-transform: uppercase;">Lançamento</div>
+            <strong id="stock-entry-delta-display" style="font-size: 1.15rem; color: #15803d;">+0 un</strong>
+          </div>
+          <div style="background: #f5f3ff; border: 1px solid #d8b4fe; border-radius: 8px; padding: 0.65rem 0.75rem; text-align: center;">
+            <div style="font-size: 0.7rem; font-weight: 700; color: #59338f; text-transform: uppercase;">Novo Saldo</div>
+            <strong id="stock-entry-new-display" style="font-size: 1.15rem; color: #59338f;">0 un</strong>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 0.85rem;">
+          <label for="stock-entry-qty" style="font-weight: 700;">Quantidade a Lançar (unidades) <span style="color: #ef4444;">*</span></label>
+          <input type="number" id="stock-entry-qty" step="1" placeholder="Ex: 50 (ou número negativo p/ ajuste)" oninput="updateStockEntryPreview()" required style="font-size: 1rem; font-weight: 700;">
+          <small style="color: var(--text-muted); font-size: 0.74rem; display: block; margin-top: 0.25rem;">
+            A quantidade informada será <strong>somada</strong> ao saldo atual (ex: saldo <code>-12</code> + entrada <code>50</code> = <strong>38 un.</strong>).
+          </small>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 1rem;">
+          <label for="stock-entry-notes">Observação / Lote / Nº Pedido (opcional)</label>
+          <input type="text" id="stock-entry-notes" placeholder="Ex: Produção finalizada — Lote 05">
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 0.6rem; padding-top: 0.75rem; border-top: 1px solid #e2e8f0; margin-bottom: 1rem;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-stock-entry')">Cancelar</button>
+          <button type="submit" id="btn-submit-stock-entry" class="btn btn-primary" style="background: #16a34a; border-color: #15803d; font-weight: 700;">
+            Confirmar Lançamento
+          </button>
+        </div>
+      </form>
+
+      <!-- Histórico Recente de Lançamentos -->
+      <div style="border-top: 1px solid #e2e8f0; padding-top: 0.75rem;">
+        <div style="font-size: 0.75rem; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 0.45rem;">
+          Últimos Lançamentos deste Produto
+        </div>
+        <div id="stock-entry-history-list" style="max-height: 150px; overflow-y: auto; font-size: 0.78rem; color: #475569;">
+          Carregando histórico...
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/app.js?v=1803500012"></script>
 </body>
 </html>

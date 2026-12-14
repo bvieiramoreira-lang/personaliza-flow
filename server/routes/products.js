@@ -346,6 +346,87 @@ router.put('/:id', (req, res) => {
   }
 });
 
+// Lançar entrada (ou ajuste) de estoque somando ao saldo atual (permite compensar saldo negativo ex: -12 + 50 = 38) — Somente Admin
+router.post('/:id/stock-entry', (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Apenas administradores podem lançar estoque.' });
+  }
+
+  const productId = parseInt(req.params.id, 10);
+  if (isNaN(productId) || productId <= 0) {
+    return res.status(400).json({ error: 'ID de produto inválido.' });
+  }
+
+  const rawQty = req.body ? req.body.quantity : undefined;
+  const qtyDelta = parseInt(rawQty, 10);
+  if (isNaN(qtyDelta) || qtyDelta === 0) {
+    return res.status(400).json({ error: 'Informe uma quantidade válida diferente de zero para lançar no estoque.' });
+  }
+
+  const notes = String((req.body && req.body.notes) || '').trim().slice(0, 300);
+  const createdBy = (req.user && (req.user.email || req.user.name)) ? String(req.user.email || req.user.name) : 'admin';
+
+  db.get('SELECT id, code, name, COALESCE(stock_qty, 0) AS stock_qty FROM products WHERE id = ?', [productId], (err, prod) => {
+    if (err) return res.status(500).json({ error: err.message });
+    if (!prod) return res.status(404).json({ error: 'Produto não encontrado.' });
+
+    const previousStock = Number(prod.stock_qty) || 0;
+    const newStock = previousStock + qtyDelta;
+
+    db.run(
+      'UPDATE products SET stock_qty = COALESCE(stock_qty, 0) + ? WHERE id = ?',
+      [qtyDelta, productId],
+      function (updErr) {
+        if (updErr) return res.status(500).json({ error: updErr.message });
+
+        db.run(
+          `INSERT INTO stock_movements (product_id, quantity_delta, previous_stock, new_stock, notes, created_by)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [productId, qtyDelta, previousStock, newStock, notes, createdBy],
+          () => {
+            const sign = qtyDelta > 0 ? `+${qtyDelta}` : `${qtyDelta}`;
+            res.json({
+              success: true,
+              product_id: productId,
+              product_code: prod.code,
+              product_name: prod.name,
+              previous_stock: previousStock,
+              quantity_delta: qtyDelta,
+              new_stock: newStock,
+              message: `Estoque lançado em ${prod.name}: ${previousStock} (${sign}) = ${newStock} un.`
+            });
+          }
+        );
+      }
+    );
+  });
+});
+
+// Listar histórico recente de lançamentos de estoque de um produto — Somente Admin
+router.get('/:id/stock-movements', (req, res) => {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Acesso restrito ao administrador.' });
+  }
+
+  const productId = parseInt(req.params.id, 10);
+  if (isNaN(productId) || productId <= 0) {
+    return res.status(400).json({ error: 'ID de produto inválido.' });
+  }
+
+  db.all(
+    `SELECT id, quantity_delta, previous_stock, new_stock, notes, created_by, created_at
+     FROM stock_movements
+     WHERE product_id = ?
+     ORDER BY id DESC
+     LIMIT 20`,
+    [productId],
+    (err, rows) => {
+      if (err) return res.status(500).json({ error: err.message });
+      res.json({ movements: rows || [] });
+    }
+  );
+});
+
 // Deletar produto
 router.delete('/:id', (req, res) => {
   const productId = req.params.id;
