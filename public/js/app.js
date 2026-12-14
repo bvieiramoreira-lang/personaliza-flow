@@ -14,6 +14,50 @@ function escapeHtml(str) {
 }
 window.escapeHtml = escapeHtml;
 
+const BRASILIA_TZ = 'America/Sao_Paulo';
+
+function parseServerDate(value) {
+  if (!value) return null;
+  if (value instanceof Date) return isNaN(value.getTime()) ? null : value;
+  const raw = String(value).trim();
+  if (!raw) return null;
+
+  // SQLite CURRENT_TIMESTAMP retorna "YYYY-MM-DD HH:MM:SS" em UTC (sem "T" e sem "Z").
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(raw)) {
+    const d = new Date(raw.replace(' ', 'T') + 'Z');
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  // Datas puras "YYYY-MM-DD" sem hora: manter no dia exato em Brasília
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const d = new Date(raw + 'T12:00:00-03:00');
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  const d = new Date(raw);
+  return isNaN(d.getTime()) ? null : d;
+}
+window.parseServerDate = parseServerDate;
+
+function getServerTimestamp(value) {
+  const d = parseServerDate(value);
+  return d ? d.getTime() : NaN;
+}
+
+function formatServerDateTime(value, options = {}, fallback = '-') {
+  const d = parseServerDate(value);
+  if (!d) return fallback;
+  return d.toLocaleString('pt-BR', { timeZone: BRASILIA_TZ, ...options });
+}
+window.formatServerDateTime = formatServerDateTime;
+
+function formatServerDate(value, options = {}, fallback = '-') {
+  const d = parseServerDate(value);
+  if (!d) return fallback;
+  return d.toLocaleDateString('pt-BR', { timeZone: BRASILIA_TZ, ...options });
+}
+window.formatServerDate = formatServerDate;
+
 let currentAuthUser = null;
 try {
   const userJson = localStorage.getItem('authUser');
@@ -1926,7 +1970,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
       statusSubtitleText = s.cancel_reason ? `Motivo: ${escapeHtml(s.cancel_reason)}` : 'Remessa cancelada pelo administrador.';
     }
 
-    const createdDate = s.created_at ? new Date(s.created_at).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    const createdDate = s.created_at ? formatServerDateTime(s.created_at, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }, '') : '';
 
     let statusBadgeTopHTML = `<span style="font-size: 0.95rem; font-weight: 700; color: #d97706;">Em preparação</span>`;
     if (isEmAberto) {
@@ -2925,8 +2969,8 @@ async function printPickingSlip(shipmentId) {
     if (!printWin) return showToast('Permita pop-ups no navegador para visualizar a Ordem de Separação.', 'warning');
 
     const formattedDate = s.created_at 
-      ? new Date(s.created_at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) 
-      : new Date().toLocaleDateString('pt-BR');
+      ? formatServerDateTime(s.created_at, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }, '') 
+      : formatServerDate(new Date(), {}, '');
 
     printWin.document.write(`
       <!DOCTYPE html>
@@ -4494,8 +4538,8 @@ function getUnifiedApprovedBillingEntries() {
   });
 
   return [...flowEntries, ...storeEntries].sort((a, b) => {
-    const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
-    const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+    const tA = getServerTimestamp(a.created_at) || 0;
+    const tB = getServerTimestamp(b.created_at) || 0;
     return tB - tA;
   });
 }
@@ -4531,14 +4575,14 @@ function renderUnifiedBillingTable() {
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     combined = combined.filter(item => {
       if (!item.created_at) return false;
-      const ts = new Date(item.created_at).getTime();
+      const ts = getServerTimestamp(item.created_at);
       return !isNaN(ts) && ts >= startOfToday;
     });
   } else if (periodFilter === 'this_month') {
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     combined = combined.filter(item => {
       if (!item.created_at) return false;
-      const ts = new Date(item.created_at).getTime();
+      const ts = getServerTimestamp(item.created_at);
       return !isNaN(ts) && ts >= startOfMonth;
     });
   } else if (periodFilter === '7d' || periodFilter === '30d' || periodFilter === '90d') {
@@ -4546,15 +4590,15 @@ function renderUnifiedBillingTable() {
     const cutoff = now.getTime() - daysMap[periodFilter] * 86400000;
     combined = combined.filter(item => {
       if (!item.created_at) return false;
-      const ts = new Date(item.created_at).getTime();
+      const ts = getServerTimestamp(item.created_at);
       return !isNaN(ts) && ts >= cutoff;
     });
   } else if (dateFromStr || dateToStr) {
-    const startTs = dateFromStr ? new Date(dateFromStr + 'T00:00:00').getTime() : null;
-    const endTs = dateToStr ? new Date(dateToStr + 'T23:59:59').getTime() : null;
+    const startTs = dateFromStr ? new Date(dateFromStr + 'T00:00:00-03:00').getTime() : null;
+    const endTs = dateToStr ? new Date(dateToStr + 'T23:59:59-03:00').getTime() : null;
     combined = combined.filter(item => {
       if (!item.created_at) return false;
-      const ts = new Date(item.created_at).getTime();
+      const ts = getServerTimestamp(item.created_at);
       if (isNaN(ts)) return false;
       if (startTs !== null && ts < startTs) return false;
       if (endTs !== null && ts > endTs) return false;
@@ -4603,7 +4647,7 @@ function renderUnifiedBillingTable() {
   tbody.innerHTML = combined.map(item => {
     const isPaid = item.payment_status === 'pago';
     const isStore = item.origin === 'store';
-    const formattedDate = item.created_at ? new Date(item.created_at).toLocaleDateString('pt-BR') : '-';
+    const formattedDate = formatServerDate(item.created_at);
     const priceFormatted = formatCurrencyBR(item.amount);
     const valueHTML = `<strong style="color: ${isPaid ? '#16a34a' : '#dc2626'}; font-size: 0.77rem;">${priceFormatted}</strong>`;
 
@@ -4860,11 +4904,11 @@ function getBillingExportFilteredEntries() {
   }
 
   if (dateFrom || dateTo) {
-    const startTs = dateFrom ? new Date(dateFrom + 'T00:00:00').getTime() : null;
-    const endTs = dateTo ? new Date(dateTo + 'T23:59:59').getTime() : null;
+    const startTs = dateFrom ? new Date(dateFrom + 'T00:00:00-03:00').getTime() : null;
+    const endTs = dateTo ? new Date(dateTo + 'T23:59:59-03:00').getTime() : null;
     list = list.filter(item => {
       if (!item.created_at) return false;
-      const ts = new Date(item.created_at).getTime();
+      const ts = getServerTimestamp(item.created_at);
       if (isNaN(ts)) return false;
       if (startTs !== null && ts < startTs) return false;
       if (endTs !== null && ts > endTs) return false;
@@ -5023,10 +5067,10 @@ function exportBillingStatementPDF() {
   };
 
   const isAdminView = currentRole === 'admin' && billingExportSource !== 'client';
-  const generatedAt = new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  const generatedAt = formatServerDateTime(new Date(), { dateStyle: 'short', timeStyle: 'short' });
 
   const rowsHtml = items.map(it => {
-    const dt = it.created_at ? new Date(it.created_at).toLocaleDateString('pt-BR') : '-';
+    const dt = formatServerDate(it.created_at);
     const st = statusMeta[it.payment_status] || statusMeta.em_aberto;
     const originText = it.origin === 'store' ? 'Loja Virtual' : 'Envio Flow';
     const desc = (isAdminView && it.client_name)
@@ -5446,7 +5490,7 @@ function renderInvoicesNfTable() {
   tbody.innerHTML = entries.map(item => {
     const isStore = item.origin === 'store';
     const isPaid = item.payment_status === 'pago';
-    const dateStr = (item.billed_at || item.created_at) ? new Date(item.billed_at || item.created_at).toLocaleDateString('pt-BR') : '-';
+    const dateStr = formatServerDate(item.billed_at || item.created_at);
     const nfBadge = item.nf_number
       ? `<strong style="font-family: monospace; color: #0f172a; font-size: 0.8rem;">${escapeHtml(item.nf_number)}</strong>`
       : `<span style="color: #64748b; font-size: 0.74rem;">NF Anexada</span>`;
@@ -6016,8 +6060,8 @@ async function loadClientBilling(clientId) {
     updateSelectedClientBillingCount();
 
     const combined = [...flowItems, ...storeItems].sort((a, b) => {
-      const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+      const tA = getServerTimestamp(a.created_at) || 0;
+      const tB = getServerTimestamp(b.created_at) || 0;
       return tB - tA;
     });
 
@@ -6054,11 +6098,11 @@ function renderClientBillingTable() {
   const statusFilter = document.getElementById('filter-client-billing-status')?.value || '';
 
   if (dateFromStr || dateToStr) {
-    const startTs = dateFromStr ? new Date(dateFromStr + 'T00:00:00').getTime() : null;
-    const endTs = dateToStr ? new Date(dateToStr + 'T23:59:59').getTime() : null;
+    const startTs = dateFromStr ? new Date(dateFromStr + 'T00:00:00-03:00').getTime() : null;
+    const endTs = dateToStr ? new Date(dateToStr + 'T23:59:59-03:00').getTime() : null;
     combined = combined.filter(item => {
       if (!item.created_at) return false;
-      const ts = new Date(item.created_at).getTime();
+      const ts = getServerTimestamp(item.created_at);
       if (isNaN(ts)) return false;
       if (startTs !== null && ts < startTs) return false;
       if (endTs !== null && ts > endTs) return false;
@@ -6078,7 +6122,7 @@ function renderClientBillingTable() {
   tbody.innerHTML = combined.map(item => {
     const isPaid = item.isPaid;
     const isStore = item.origin === 'store';
-    const formattedDate = item.created_at ? new Date(item.created_at).toLocaleDateString('pt-BR') : '-';
+    const formattedDate = formatServerDate(item.created_at);
     const priceFormatted = formatCurrencyBR(item.amount);
 
     const originBadge = isStore
@@ -7856,12 +7900,11 @@ function getOrderReadyDateText(order) {
   const prodDays = parseInt(order.production_days, 10) || 7;
   let readyDateStr = '-';
   if (order.estimated_ready_date) {
-    const d = new Date(order.estimated_ready_date);
-    if (!isNaN(d.getTime())) readyDateStr = d.toLocaleDateString('pt-BR');
+    readyDateStr = formatServerDate(order.estimated_ready_date);
   } else if (order.created_at) {
-    const base = new Date(order.created_at);
-    if (!isNaN(base.getTime())) {
-      readyDateStr = new Date(base.getTime() + prodDays * 86400000).toLocaleDateString('pt-BR');
+    const base = parseServerDate(order.created_at);
+    if (base) {
+      readyDateStr = formatServerDate(new Date(base.getTime() + prodDays * 86400000));
     }
   }
   return { prodDays, readyDateStr };
@@ -7959,15 +8002,15 @@ function renderClientStoreOrders() {
     const cutoff = new Date(now.getTime() - daysMap[periodFilter] * 86400000);
     filtered = filtered.filter(o => {
       if (!o.created_at) return false;
-      const d = new Date(o.created_at);
-      return !isNaN(d.getTime()) && d >= cutoff;
+      const d = parseServerDate(o.created_at);
+      return d && d >= cutoff;
     });
   } else if (dateFromStr || dateToStr) {
-    const startTs = dateFromStr ? new Date(dateFromStr + 'T00:00:00').getTime() : null;
-    const endTs = dateToStr ? new Date(dateToStr + 'T23:59:59').getTime() : null;
+    const startTs = dateFromStr ? new Date(dateFromStr + 'T00:00:00-03:00').getTime() : null;
+    const endTs = dateToStr ? new Date(dateToStr + 'T23:59:59-03:00').getTime() : null;
     filtered = filtered.filter(o => {
       if (!o.created_at) return false;
-      const ts = new Date(o.created_at).getTime();
+      const ts = getServerTimestamp(o.created_at);
       if (isNaN(ts)) return false;
       if (startTs !== null && ts < startTs) return false;
       if (endTs !== null && ts > endTs) return false;
@@ -7995,7 +8038,7 @@ function renderClientStoreOrders() {
   }
 
   container.innerHTML = filtered.map(o => {
-    const dateStr = o.created_at ? new Date(o.created_at).toLocaleDateString('pt-BR') : '-';
+    const dateStr = formatServerDate(o.created_at);
     const isFlow = o.delivery_type === 'flow';
     const { prodDays, readyDateStr } = getOrderReadyDateText(o);
 
@@ -8096,7 +8139,7 @@ function openStoreOrderDetailPage(orderId, returnTab) {
   if (!container) return;
 
   const isFlow = order.delivery_type === 'flow';
-  const dateStr = order.created_at ? new Date(order.created_at).toLocaleString('pt-BR') : '-';
+  const dateStr = formatServerDateTime(order.created_at);
   const totalPieces = (order.items || []).reduce((acc, it) => acc + (parseInt(it.tier_qty, 10) || 0), 0);
   const { prodDays, readyDateStr } = getOrderReadyDateText(order);
 
@@ -8269,7 +8312,7 @@ function renderAdminStoreOrders() {
   }
 
   container.innerHTML = list.map(o => {
-    const dateStr = o.created_at ? new Date(o.created_at).toLocaleString('pt-BR') : '-';
+    const dateStr = formatServerDateTime(o.created_at);
     const isFlow = o.delivery_type === 'flow';
     const { prodDays, readyDateStr } = getOrderReadyDateText(o);
     const cardBg = '#ffffff';
@@ -8479,7 +8522,7 @@ function renderStoreBilling() {
   }
 
   tbody.innerHTML = filtered.map(o => {
-    const dateStr = o.created_at ? new Date(o.created_at).toLocaleDateString('pt-BR') : '-';
+    const dateStr = formatServerDate(o.created_at);
     const isFlow = o.delivery_type === 'flow';
     const isPaid = o.payment_status === 'pago';
     const methodLabel = o.payment_method || '30 DIAS BOLETO';
@@ -9293,7 +9336,7 @@ function renderMotherApprovalsList() {
   }
 
   container.innerHTML = list.map(o => {
-    const dateStr = o.created_at ? new Date(o.created_at).toLocaleString('pt-BR') : '-';
+    const dateStr = formatServerDateTime(o.created_at);
     const isFlow = o.delivery_type === 'flow';
     const isPending = o.status === 'aguardando_aprovacao_mae';
 
@@ -9546,7 +9589,7 @@ function renderIntegrationLogsTable(logs) {
   }
 
   tbody.innerHTML = logs.map(l => {
-    const dateStr = l.created_at ? new Date(l.created_at).toLocaleString('pt-BR') : '-';
+    const dateStr = formatServerDateTime(l.created_at);
     const isInbound = l.direction === 'inbound';
     const isOk = l.status === 'success';
 
@@ -10611,7 +10654,7 @@ async function openStockEntryModal(productId) {
         histEl.innerHTML = list.map(m => {
           const sign = Number(m.quantity_delta) > 0 ? `+${m.quantity_delta}` : `${m.quantity_delta}`;
           const color = Number(m.quantity_delta) > 0 ? '#15803d' : '#dc2626';
-          const dt = m.created_at ? new Date(m.created_at.replace(' ', 'T') + 'Z').toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+          const dt = formatServerDateTime(m.created_at, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }, '');
           return `
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem; padding:0.35rem 0; border-bottom:1px dashed #e2e8f0;">
               <div>

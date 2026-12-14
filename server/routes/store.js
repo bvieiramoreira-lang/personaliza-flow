@@ -976,7 +976,10 @@ router.get('/orders', (req, res) => {
           const prodDays = o.production_days || orderItems.reduce((m, it) => Math.max(m, parseInt(it.production_days, 10) || 7), 7);
           let estReady = o.estimated_ready_date;
           if (!estReady && o.created_at) {
-            const baseDate = new Date(o.created_at);
+            const rawDt = String(o.created_at).trim();
+            const baseDate = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(rawDt)
+              ? new Date(rawDt.replace(' ', 'T') + 'Z')
+              : new Date(rawDt);
             if (!isNaN(baseDate.getTime())) {
               estReady = new Date(baseDate.getTime() + prodDays * 24 * 60 * 60 * 1000).toISOString();
             }

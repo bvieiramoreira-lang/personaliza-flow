@@ -6,6 +6,21 @@ const multer = require('multer');
 const xlsx = require('xlsx');
 const db = require('../database');
 
+const BRASILIA_TZ = 'America/Sao_Paulo';
+
+function parseSqliteUtcDate(value) {
+  if (!value) return null;
+  if (value instanceof Date) return isNaN(value.getTime()) ? null : value;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(raw)) {
+    const d = new Date(raw.replace(' ', 'T') + 'Z');
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const d = new Date(raw);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 // Bloqueia acesso às rotas financeiras quando o cliente não tem permissão can_access_finance
 router.use((req, res, next) => {
   if (req.isClient && req.canAccessFinance === false) {
@@ -192,13 +207,14 @@ router.post('/close-cycle', (req, res) => {
     const shipmentIds = openShipments.map(s => s.id);
 
     const now = new Date();
-    const formattedDate = now.toLocaleDateString('pt-BR');
-    const invoiceCode = `FAT-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const formattedDate = now.toLocaleDateString('pt-BR', { timeZone: BRASILIA_TZ });
+    const ymdBR = new Intl.DateTimeFormat('en-CA', { timeZone: BRASILIA_TZ }).format(now).replace(/-/g, '');
+    const invoiceCode = `FAT-${ymdBR}-${Math.floor(1000 + Math.random() * 9000)}`;
     const periodLabel = `Fechamento Quinzenal - ${formattedDate}`;
     
     // Vencimento em 3 dias úteis
     const dueDateObj = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
-    const dueDate = dueDateObj.toLocaleDateString('pt-BR');
+    const dueDate = dueDateObj.toLocaleDateString('pt-BR', { timeZone: BRASILIA_TZ });
 
     const insertInvoice = `
       INSERT INTO billing_invoices (code, period_label, total_amount, shipments_qty, status, due_date, notes)
@@ -716,19 +732,21 @@ router.get('/export-statement', async (req, res) => {
     });
 
     let combined = [...flowEntries, ...storeEntries].sort((a, b) => {
-      const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+      const dA = parseSqliteUtcDate(a.created_at);
+      const dB = parseSqliteUtcDate(b.created_at);
+      const tA = dA ? dA.getTime() : 0;
+      const tB = dB ? dB.getTime() : 0;
       return tB - tA;
     });
 
-    // Aplicar filtros
+    // Aplicar filtros (usando fuso oficial de Brasília -03:00)
     if (dateFrom || dateTo) {
-      const startTs = dateFrom ? new Date(dateFrom + 'T00:00:00').getTime() : null;
-      const endTs = dateTo ? new Date(dateTo + 'T23:59:59').getTime() : null;
+      const startTs = dateFrom ? new Date(dateFrom + 'T00:00:00-03:00').getTime() : null;
+      const endTs = dateTo ? new Date(dateTo + 'T23:59:59-03:00').getTime() : null;
       combined = combined.filter(item => {
-        if (!item.created_at) return false;
-        const ts = new Date(item.created_at).getTime();
-        if (isNaN(ts)) return false;
+        const d = parseSqliteUtcDate(item.created_at);
+        if (!d) return false;
+        const ts = d.getTime();
         if (startTs !== null && ts < startTs) return false;
         if (endTs !== null && ts > endTs) return false;
         return true;
@@ -779,7 +797,7 @@ router.get('/export-statement', async (req, res) => {
       ? `${accountInfo.branch_number ? `[Sede ${accountInfo.branch_number}] ` : ''}${accountInfo.name}${accountInfo.cnpj_cpf ? ` — ${accountInfo.cnpj_cpf}` : ''}`
       : 'Todos os Clientes (Visão Administrativa)';
 
-    const nowBR = new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+    const nowBR = new Date().toLocaleString('pt-BR', { timeZone: BRASILIA_TZ, dateStyle: 'short', timeStyle: 'short' });
 
     const aoa = [
       ['PERSONALIZA FLOW — EXTRATO FINANCEIRO DA CARTEIRA'],
@@ -809,7 +827,8 @@ router.get('/export-statement', async (req, res) => {
     ];
 
     combined.forEach(item => {
-      const dtStr = item.created_at ? new Date(item.created_at).toLocaleDateString('pt-BR') : '-';
+      const d = parseSqliteUtcDate(item.created_at);
+      const dtStr = d ? d.toLocaleDateString('pt-BR', { timeZone: BRASILIA_TZ }) : '-';
       aoa.push([
         dtStr,
         item.origin_label,
@@ -874,7 +893,7 @@ router.get('/export-statement', async (req, res) => {
 
     const safeSlug = (dateFrom || dateTo)
       ? `${dateFrom || 'inicio'}_a_${dateTo || 'hoje'}`
-      : new Date().toISOString().slice(0, 10);
+      : new Intl.DateTimeFormat('en-CA', { timeZone: BRASILIA_TZ }).format(new Date());
     const filename = `extrato-carteira-${safeSlug}.xlsx`;
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
