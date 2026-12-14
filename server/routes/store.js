@@ -75,6 +75,39 @@ function parsePaymentMethods(rawJson) {
   return ['30 DIAS BOLETO'];
 }
 
+function getBranchBudgetSummary(branchRow, callback) {
+  if (!branchRow || !branchRow.parent_client_id) {
+    return callback(null, null);
+  }
+  const hasLimit = branchRow.store_budget_limit !== null && branchRow.store_budget_limit !== undefined;
+  const limitVal = hasLimit ? Number(Number(branchRow.store_budget_limit).toFixed(2)) : null;
+  const resetAt = branchRow.store_budget_reset_at || null;
+
+  db.get(
+    `SELECT
+       COALESCE(SUM(CASE WHEN status NOT IN ('cancelado', 'recusado_matriz', 'aguardando_aprovacao_mae') THEN total_amount ELSE 0 END), 0) AS used_amount,
+       COALESCE(SUM(CASE WHEN status = 'aguardando_aprovacao_mae' THEN total_amount ELSE 0 END), 0) AS pending_amount
+     FROM store_orders
+     WHERE client_id = ?
+       AND (? IS NULL OR created_at > ?)`,
+    [branchRow.id, resetAt, resetAt],
+    (err, row) => {
+      if (err) return callback(err);
+      const usedVal = Number((parseFloat(row?.used_amount) || 0).toFixed(2));
+      const pendingVal = Number((parseFloat(row?.pending_amount) || 0).toFixed(2));
+      const remainingVal = hasLimit ? Number(Math.max(0, limitVal - usedVal).toFixed(2)) : null;
+      callback(null, {
+        has_limit: hasLimit,
+        limit: limitVal,
+        used: usedVal,
+        pending: pendingVal,
+        remaining: remainingVal,
+        reset_at: resetAt
+      });
+    }
+  );
+}
+
 // Obter configuração da loja de um cliente específico (herda da Conta Mãe se for Sede Filha)
 router.get('/client-config/:clientId', (req, res) => {
   const clientId = parseInt(req.params.clientId, 10);
@@ -82,6 +115,7 @@ router.get('/client-config/:clientId', (req, res) => {
 
   db.get(
     `SELECT c.id, c.name as client_name, c.email as client_email, c.parent_client_id, c.can_access_store,
+            c.store_budget_limit, c.store_budget_reset_at,
             sc.id as sc_id, sc.is_enabled, sc.store_title, sc.welcome_message, sc.payment_methods_json
      FROM clients c
      LEFT JOIN store_settings_client sc ON sc.client_id = COALESCE(c.parent_client_id, c.id)
@@ -94,15 +128,18 @@ router.get('/client-config/:clientId', (req, res) => {
       const storeAllowedByBranch = row.can_access_store !== undefined && row.can_access_store !== null ? Number(row.can_access_store) : 1;
       const effectiveEnabled = storeAllowedByBranch === 0 ? 0 : (row.is_enabled !== null && row.is_enabled !== undefined ? row.is_enabled : 0);
 
-      res.json({
-        client_id: clientId,
-        root_client_id: row.parent_client_id || clientId,
-        client_name: row.client_name,
-        is_enabled: effectiveEnabled,
-        has_store: row.sc_id ? true : false,
-        store_title: row.store_title || `Loja Corporativa - ${row.client_name}`,
-        welcome_message: row.welcome_message || 'Escolha seus itens personalizados com layout aprovado e faça seu pedido de produção.',
-        payment_methods: parsePaymentMethods(row.payment_methods_json)
+      getBranchBudgetSummary(row, (bErr, budgetSummary) => {
+        res.json({
+          client_id: clientId,
+          root_client_id: row.parent_client_id || clientId,
+          client_name: row.client_name,
+          is_enabled: effectiveEnabled,
+          has_store: row.sc_id ? true : false,
+          store_title: row.store_title || `Loja Corporativa - ${row.client_name}`,
+          welcome_message: row.welcome_message || 'Escolha seus itens personalizados com layout aprovado e faça seu pedido de produção.',
+          payment_methods: parsePaymentMethods(row.payment_methods_json),
+          store_budget: bErr ? null : budgetSummary
+        });
       });
     }
   );
@@ -481,12 +518,21 @@ router.get('/cart', (req, res) => {
     const configOwnerId = req.rootClientId || clientId;
     db.get(`SELECT payment_methods_json FROM store_settings_client WHERE client_id = ?`, [configOwnerId], (cfgErr, cfgRow) => {
       const paymentMethods = parsePaymentMethods(cfgRow ? cfgRow.payment_methods_json : null);
-      res.json({
-        items,
-        subtotal: parseFloat(subtotal.toFixed(2)),
-        total_pieces: totalPieces,
-        payment_methods: paymentMethods
-      });
+      db.get(
+        `SELECT id, parent_client_id, store_budget_limit, store_budget_reset_at FROM clients WHERE id = ?`,
+        [clientId],
+        (_cErr, clientRow) => {
+          getBranchBudgetSummary(clientRow, (_bErr, budgetSummary) => {
+            res.json({
+              items,
+              subtotal: parseFloat(subtotal.toFixed(2)),
+              total_pieces: totalPieces,
+              payment_methods: paymentMethods,
+              store_budget: budgetSummary || null
+            });
+          });
+        }
+      );
     });
   });
 });
@@ -718,15 +764,16 @@ router.post('/checkout', (req, res) => {
 
   const chosenPaymentMethod = (payment_method && String(payment_method).trim()) || '30 DIAS BOLETO';
 
-  db.get(`SELECT id, name, cnpj_cpf, parent_client_id, branch_number FROM clients WHERE id = ?`, [effectiveClientId], (cErr, buyerClient) => {
+  db.get(
+    `SELECT id, name, cnpj_cpf, parent_client_id, branch_number, store_budget_limit, store_budget_reset_at FROM clients WHERE id = ?`,
+    [effectiveClientId],
+    (cErr, buyerClient) => {
     if (cErr || !buyerClient) {
       return res.status(400).json({ error: 'Cliente comprador não identificado.' });
     }
 
     const isChildBranch = Boolean(buyerClient.parent_client_id);
     const parentClientId = buyerClient.parent_client_id || null;
-    const initialOrderStatus = isChildBranch ? 'aguardando_aprovacao_mae' : 'em_aberto';
-    const motherApprovalStatus = isChildBranch ? 'pending' : 'approved';
 
     const finalBillingClientId = billing_client_id ? parseInt(billing_client_id, 10) : buyerClient.id;
     const finalBillingCnpj = billing_cnpj ? String(billing_cnpj).trim() : (buyerClient.cnpj_cpf || '');
@@ -764,99 +811,164 @@ router.post('/checkout', (req, res) => {
       const readyDateObj = new Date(Date.now() + maxProductionDays * 24 * 60 * 60 * 1000);
       const estimatedReadyDateIso = readyDateObj.toISOString();
 
-      const insertOrderSql = `
-        INSERT INTO store_orders (
-          code, client_id, parent_client_id, billing_client_id, billing_cnpj, billing_name,
-          mother_approval_status, delivery_type,
-          recipient_name, dest_cep, dest_address, dest_number, dest_complement, dest_neighborhood, dest_city, dest_state,
-          selected_carrier, selected_service, freight_price, delivery_days,
-          production_days, estimated_ready_date,
-          payment_method, payment_status,
-          subtotal_products, total_amount, status, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'em_aberto', ?, ?, ?, ?)
-      `;
+      getBranchBudgetSummary(buyerClient, (bErr, budgetSummary) => {
+        if (bErr) return res.status(500).json({ error: 'Erro ao consultar verba disponível da sede.' });
 
-      db.run(
-        insertOrderSql,
-        [
-          orderCode,
-          effectiveClientId,
-          parentClientId,
-          finalBillingClientId,
-          finalBillingCnpj,
-          finalBillingName,
-          motherApprovalStatus,
-          type,
-          type === 'normal' ? (recipient_name || '') : 'Estoque Personaliza Flow',
-          type === 'normal' ? (dest_cep || '') : '',
-          type === 'normal' ? (dest_address || '') : 'Centro Logístico Personaliza Flow (Armazenamento)',
-          type === 'normal' ? (dest_number || '') : '',
-          type === 'normal' ? (dest_complement || '') : '',
-          type === 'normal' ? (dest_neighborhood || '') : '',
-          type === 'normal' ? (dest_city || '') : '',
-          type === 'normal' ? (dest_state || '') : '',
-          type === 'normal' ? (selected_carrier || '') : 'Envio Flow',
-          type === 'normal' ? (selected_service || '') : 'Transferência Interna Pós-Produção',
-          effectiveFreight,
-          type === 'normal' ? (parseInt(delivery_days, 10) || 0) : 0,
-          maxProductionDays,
-          estimatedReadyDateIso,
-          chosenPaymentMethod,
-          subtotalProducts,
-          totalAmount,
-          initialOrderStatus,
-          notes || ''
-        ],
-        function (oErr) {
-          if (oErr) return res.status(500).json({ error: oErr.message });
-          const orderId = this.lastID;
+        let initialOrderStatus = 'em_aberto';
+        let motherApprovalStatus = 'approved';
+        let autoApprovedByBudget = 0;
+        let budgetExceeded = 0;
+        let budgetLimitSnapshot = null;
+        let budgetRemainingSnapshot = null;
 
-          const insertItemSql = `
-            INSERT INTO store_order_items (
-              store_order_id, store_product_id, product_code, product_name, product_image,
-              tier_qty, unit_price, total_price, production_days
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `;
-
-          const itemPromises = cartItems.map(item => new Promise((resolve, reject) => {
-            db.run(
-              insertItemSql,
-              [
-                orderId,
-                item.store_product_id,
-                item.product_code,
-                item.product_name,
-                item.product_image,
-                item.tier_qty,
-                item.unit_price,
-                item.total_price,
-                parseInt(item.production_days, 10) || 7
-              ],
-              (iErr) => iErr ? reject(iErr) : resolve()
-            );
-          }));
-
-          Promise.all(itemPromises)
-            .then(() => {
-              db.run(`DELETE FROM store_cart_items WHERE client_id = ?`, [effectiveClientId], () => {
-                res.status(201).json({
-                  message: isChildBranch
-                    ? 'Pedido enviado para aprovação da Conta Mãe (Matriz)!'
-                    : 'Pedido realizado com sucesso! Nossa equipe iniciará a conferência e produção.',
-                  order_id: orderId,
-                  code: orderCode,
-                  total_amount: totalAmount,
-                  delivery_type: type,
-                  status: initialOrderStatus,
-                  mother_approval_status: motherApprovalStatus,
-                  production_days: maxProductionDays,
-                  estimated_ready_date: estimatedReadyDateIso
-                });
-              });
-            })
-            .catch(pErr => res.status(500).json({ error: pErr.message }));
+        if (isChildBranch) {
+          if (budgetSummary && budgetSummary.has_limit) {
+            budgetLimitSnapshot = budgetSummary.limit;
+            budgetRemainingSnapshot = budgetSummary.remaining;
+            if (totalAmount <= budgetSummary.remaining + 0.001) {
+              // Dentro da verba disponível -> aprova automaticamente!
+              initialOrderStatus = 'em_aberto';
+              motherApprovalStatus = 'approved';
+              autoApprovedByBudget = 1;
+              budgetExceeded = 0;
+            } else {
+              // Acima do saldo restante da verba -> exige aprovação da Conta Mãe
+              initialOrderStatus = 'aguardando_aprovacao_mae';
+              motherApprovalStatus = 'pending';
+              autoApprovedByBudget = 0;
+              budgetExceeded = 1;
+            }
+          } else {
+            // Sem verba definida -> regra padrão de aprovação pela Conta Mãe
+            initialOrderStatus = 'aguardando_aprovacao_mae';
+            motherApprovalStatus = 'pending';
+          }
         }
-      );
+
+        const insertOrderSql = `
+          INSERT INTO store_orders (
+            code, client_id, parent_client_id, billing_client_id, billing_cnpj, billing_name,
+            mother_approval_status, mother_approved_at, auto_approved_by_budget, budget_exceeded,
+            budget_limit_snapshot, budget_remaining_snapshot, delivery_type,
+            recipient_name, dest_cep, dest_address, dest_number, dest_complement, dest_neighborhood, dest_city, dest_state,
+            selected_carrier, selected_service, freight_price, delivery_days,
+            production_days, estimated_ready_date,
+            payment_method, payment_status,
+            subtotal_products, total_amount, status, notes
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?,
+            ?, CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END, ?, ?,
+            ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?,
+            ?, 'em_aberto',
+            ?, ?, ?, ?
+          )
+        `;
+
+        db.run(
+          insertOrderSql,
+          [
+            orderCode,
+            effectiveClientId,
+            parentClientId,
+            finalBillingClientId,
+            finalBillingCnpj,
+            finalBillingName,
+            motherApprovalStatus,
+            autoApprovedByBudget,
+            autoApprovedByBudget,
+            budgetExceeded,
+            budgetLimitSnapshot,
+            budgetRemainingSnapshot,
+            type,
+            type === 'normal' ? (recipient_name || '') : 'Estoque Personaliza Flow',
+            type === 'normal' ? (dest_cep || '') : '',
+            type === 'normal' ? (dest_address || '') : 'Centro Logístico Personaliza Flow (Armazenamento)',
+            type === 'normal' ? (dest_number || '') : '',
+            type === 'normal' ? (dest_complement || '') : '',
+            type === 'normal' ? (dest_neighborhood || '') : '',
+            type === 'normal' ? (dest_city || '') : '',
+            type === 'normal' ? (dest_state || '') : '',
+            type === 'normal' ? (selected_carrier || '') : 'Envio Flow',
+            type === 'normal' ? (selected_service || '') : 'Transferência Interna Pós-Produção',
+            effectiveFreight,
+            type === 'normal' ? (parseInt(delivery_days, 10) || 0) : 0,
+            maxProductionDays,
+            estimatedReadyDateIso,
+            chosenPaymentMethod,
+            subtotalProducts,
+            totalAmount,
+            initialOrderStatus,
+            notes || ''
+          ],
+          function (oErr) {
+            if (oErr) return res.status(500).json({ error: oErr.message });
+            const orderId = this.lastID;
+
+            const insertItemSql = `
+              INSERT INTO store_order_items (
+                store_order_id, store_product_id, product_code, product_name, product_image,
+                tier_qty, unit_price, total_price, production_days
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `;
+
+            const itemPromises = cartItems.map(item => new Promise((resolve, reject) => {
+              db.run(
+                insertItemSql,
+                [
+                  orderId,
+                  item.store_product_id,
+                  item.product_code,
+                  item.product_name,
+                  item.product_image,
+                  item.tier_qty,
+                  item.unit_price,
+                  item.total_price,
+                  parseInt(item.production_days, 10) || 7
+                ],
+                (iErr) => iErr ? reject(iErr) : resolve()
+              );
+            }));
+
+            Promise.all(itemPromises)
+              .then(() => {
+                db.run(`DELETE FROM store_cart_items WHERE client_id = ?`, [effectiveClientId], () => {
+                  let successMessage = 'Pedido realizado com sucesso! Nossa equipe iniciará a conferência e produção.';
+                  if (isChildBranch) {
+                    if (autoApprovedByBudget) {
+                      successMessage = 'Pedido aprovado automaticamente dentro da verba disponível da sede! Nossa equipe iniciará a conferência e produção.';
+                    } else if (budgetExceeded) {
+                      const remFmt = Number(budgetRemainingSnapshot || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+                      successMessage = `Pedido enviado para aprovação da Conta Mãe (Matriz), pois o valor ultrapassa o saldo disponível da verba (${remFmt}).`;
+                    } else {
+                      successMessage = 'Pedido enviado para aprovação da Conta Mãe (Matriz)!';
+                    }
+                  }
+
+                  getBranchBudgetSummary(buyerClient, (_bErr2, updatedBudget) => {
+                    res.status(201).json({
+                      message: successMessage,
+                      order_id: orderId,
+                      code: orderCode,
+                      total_amount: totalAmount,
+                      delivery_type: type,
+                      status: initialOrderStatus,
+                      mother_approval_status: motherApprovalStatus,
+                      auto_approved_by_budget: autoApprovedByBudget,
+                      budget_exceeded: budgetExceeded,
+                      store_budget: updatedBudget || null,
+                      production_days: maxProductionDays,
+                      estimated_ready_date: estimatedReadyDateIso
+                    });
+                  });
+                });
+              })
+              .catch(pErr => res.status(500).json({ error: pErr.message }));
+          }
+        );
+      });
     });
   });
 });
@@ -920,7 +1032,8 @@ router.get('/orders', (req, res) => {
            c.branch_number as client_branch,
            c.cnpj_cpf as client_cnpj,
            c.email as client_email,
-           c.phone as client_phone
+           c.phone as client_phone,
+           c.store_budget_limit as client_budget_limit
     FROM store_orders so
     LEFT JOIN clients c ON so.client_id = c.id
   `;

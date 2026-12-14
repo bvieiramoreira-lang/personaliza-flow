@@ -349,6 +349,14 @@ db.serialize(() => {
   db.run(`ALTER TABLE store_orders ADD COLUMN mother_approval_status TEXT DEFAULT 'approved'`, () => {});
   db.run(`ALTER TABLE store_orders ADD COLUMN mother_approved_at DATETIME`, () => {});
   db.run(`ALTER TABLE store_orders ADD COLUMN mother_rejection_reason TEXT`, () => {});
+  db.run(`ALTER TABLE store_orders ADD COLUMN auto_approved_by_budget INTEGER DEFAULT 0`, () => {});
+  db.run(`ALTER TABLE store_orders ADD COLUMN budget_exceeded INTEGER DEFAULT 0`, () => {});
+  db.run(`ALTER TABLE store_orders ADD COLUMN budget_limit_snapshot REAL DEFAULT NULL`, () => {});
+  db.run(`ALTER TABLE store_orders ADD COLUMN budget_remaining_snapshot REAL DEFAULT NULL`, () => {});
+
+  // Verba / Limite de gastos na Loja Virtual para Sedes Filhos (NULL = sem verba definida / sempre vai p/ aprovação da Matriz)
+  db.run(`ALTER TABLE clients ADD COLUMN store_budget_limit REAL DEFAULT NULL`, () => {});
+  db.run(`ALTER TABLE clients ADD COLUMN store_budget_reset_at DATETIME DEFAULT NULL`, () => {});
 
   db.run(`ALTER TABLE shipments ADD COLUMN parent_client_id INTEGER`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN billing_client_id INTEGER`, () => {});

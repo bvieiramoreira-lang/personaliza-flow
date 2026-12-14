@@ -1304,6 +1304,7 @@
                     <th>Cidade / UF</th>
                     <th>E-mail (Login)</th>
                     <th>Acessos Liberados</th>
+                    <th>Verba Loja (Saldo)</th>
                     <th>Status</th>
                     <th>Ações</th>
                   </tr>
@@ -2387,6 +2388,8 @@
           </div>
         </div>
 
+        <div id="store-catalog-budget-banner" class="hidden" style="margin-bottom: 1.25rem;"></div>
+
         <div id="store-catalog-grid" class="my-products-grid">
           <!-- Cards da Loja renderizados via JS -->
         </div>
@@ -2586,10 +2589,11 @@
                 <span>Frete:</span>
                 <strong id="store-checkout-freight">R$ 0,00</strong>
               </div>
-              <div style="display: flex; justify-content: space-between; padding-top: 0.75rem; border-top: 1px solid var(--border-color); margin-bottom: 1.25rem; font-size: 1.1rem; font-weight: 800; color: var(--text-primary);">
+              <div style="display: flex; justify-content: space-between; padding-top: 0.75rem; border-top: 1px solid var(--border-color); margin-bottom: 1rem; font-size: 1.1rem; font-weight: 800; color: var(--text-primary);">
                 <span>Total do Pedido:</span>
                 <span id="store-checkout-total" style="color: var(--primary);">R$ 0,00</span>
               </div>
+              <div id="store-checkout-budget-notice" class="hidden" style="margin-bottom: 0.95rem;"></div>
               <button type="button" class="btn btn-primary" id="btn-submit-store-order" onclick="submitStoreCheckout()" style="width: 100%; padding: 0.8rem; font-weight: 800; font-size: 0.95rem;">
                 Finalizar Pedido
               </button>
@@ -2800,6 +2804,7 @@
                   <th>Endereço / Cidade</th>
                   <th>Login (E-mail)</th>
                   <th>Acessos Liberados</th>
+                  <th>Verba Loja (Saldo)</th>
                   <th>Status</th>
                   <th>Ações</th>
                 </tr>
@@ -2889,9 +2894,45 @@
                   <input type="checkbox" id="branch-form-access-store" checked style="width: 18px; height: 18px; margin-top: 2px; cursor: pointer;">
                   <div>
                     <div style="font-weight: 700; font-size: 0.88rem; color: #0f172a;">Acesso à LOJA VIRTUAL (Compras)</div>
-                    <div style="font-size: 0.78rem; color: #64748b; font-weight: 400; margin-top: 0.15rem;">Permite realizar pedidos na Loja Corporativa (sujeitos à aprovação da Conta Mãe).</div>
+                    <div style="font-size: 0.78rem; color: #64748b; font-weight: 400; margin-top: 0.15rem;">Permite realizar pedidos na Loja Corporativa dentro da verba configurada (ou via aprovação da Conta Mãe).</div>
                   </div>
                 </label>
+              </div>
+
+              <!-- Controle de Verba / Limite de Gastos na Loja Virtual -->
+              <div style="margin-top: 1.15rem; padding: 1rem 1.15rem; border: 1px solid #ddd6fe; border-radius: 10px; background: #faf5ff;">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap;">
+                  <div style="flex: 1; min-width: 240px;">
+                    <label for="branch-form-store-budget" style="font-weight: 800; color: #4c1d95; font-size: 0.86rem; display: block; margin-bottom: 0.3rem;">
+                      Verba / Limite de Gastos na Loja Virtual (R$)
+                    </label>
+                    <input type="number" id="branch-form-store-budget" step="0.01" min="0" placeholder="Ex: 5000.00 (deixe vazio p/ aprovação manual)" style="max-width: 340px; width: 100%; background: #ffffff; font-weight: 700;">
+                    <div style="font-size: 0.76rem; color: #5b21b6; margin-top: 0.35rem; line-height: 1.4;">
+                      <strong>Regra:</strong> Pedidos dentro do saldo disponível da verba são <strong>aprovados automaticamente</strong>. Se o pedido ultrapassar o saldo restante (ou se o campo ficar vazio), o pedido vai para <strong>aprovação da Conta Mãe</strong>.
+                    </div>
+                  </div>
+
+                  <div id="branch-budget-usage-panel" class="hidden" style="min-width: 260px; background: #ffffff; border: 1px solid #e9d5ff; border-radius: 8px; padding: 0.75rem 0.9rem;">
+                    <div style="font-size: 0.7rem; font-weight: 800; text-transform: uppercase; color: #6b21a8; margin-bottom: 0.45rem;">Resumo da Verba Atual</div>
+                    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 0.6rem; font-size: 0.76rem;">
+                      <div>
+                        <div style="color: #64748b; font-size: 0.68rem;">Verba</div>
+                        <strong id="branch-budget-display-limit" style="color: #0f172a;">—</strong>
+                      </div>
+                      <div>
+                        <div style="color: #64748b; font-size: 0.68rem;">Utilizado</div>
+                        <strong id="branch-budget-display-used" style="color: #d97706;">R$ 0,00</strong>
+                      </div>
+                      <div>
+                        <div style="color: #64748b; font-size: 0.68rem;">Saldo</div>
+                        <strong id="branch-budget-display-remaining" style="color: #16a34a;">—</strong>
+                      </div>
+                    </div>
+                    <button type="button" id="btn-reset-branch-budget" class="btn btn-secondary btn-sm" onclick="resetCurrentBranchBudget()" style="width: 100%; font-size: 0.74rem; font-weight: 700; color: #59338f; border-color: #c4b5fd; background: #f5f3ff;">
+                      Zerar Consumo / Renovar Verba
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -4089,6 +4130,6 @@ Headers:
     </div>
   </div>
 
-  <script src="js/app.js?v=1803500014"></script>
+  <script src="js/app.js?v=1803500015"></script>
 </body>
 </html>

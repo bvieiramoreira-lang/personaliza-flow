@@ -35,6 +35,23 @@ function canManageMotherUsers(req, targetClientId) {
   return !req.parentClientId && Number(req.clientId) === Number(targetClientId);
 }
 
+function parseBudgetLimitInput(rawVal) {
+  if (rawVal === undefined) return { provided: false, value: null };
+  if (rawVal === null || String(rawVal).trim() === '') return { provided: true, value: null };
+
+  let str = String(rawVal).trim().replace(/[R$\s]/g, '');
+  if (str.includes(',') && str.includes('.')) {
+    str = str.replace(/\./g, '').replace(',', '.');
+  } else if (str.includes(',')) {
+    str = str.replace(',', '.');
+  }
+  const num = parseFloat(str);
+  if (isNaN(num) || num < 0) {
+    return { provided: true, error: 'Informe um valor válido (maior ou igual a zero) para a verba/limite da loja.' };
+  }
+  return { provided: true, value: Number(num.toFixed(2)) };
+}
+
 // GET /api/clients - Listar todos os clientes cadastrados com estatísticas
 router.get('/', (req, res) => {
   if (req.isClient) {
@@ -122,19 +139,48 @@ router.get('/branches/list', (req, res) => {
   }
 
   db.all(
-    `SELECT id, name, email, cnpj_cpf, cnpj_cpf AS cnpj, phone, status, created_at,
-            parent_client_id, branch_number, can_access_flow, can_access_store,
-            cep, address, address_number, complement, neighborhood, city, state
-     FROM clients
-     WHERE parent_client_id = ?
-     ORDER BY created_at DESC`,
+    `SELECT c.id, c.name, c.email, c.cnpj_cpf, c.cnpj_cpf AS cnpj, c.phone, c.status, c.created_at,
+            c.parent_client_id, c.branch_number, c.can_access_flow, c.can_access_store,
+            c.store_budget_limit, c.store_budget_reset_at,
+            COALESCE((
+              SELECT SUM(so.total_amount)
+              FROM store_orders so
+              WHERE so.client_id = c.id
+                AND so.status NOT IN ('cancelado', 'recusado_matriz', 'aguardando_aprovacao_mae')
+                AND (c.store_budget_reset_at IS NULL OR so.created_at > c.store_budget_reset_at)
+            ), 0) AS store_budget_used,
+            COALESCE((
+              SELECT SUM(so.total_amount)
+              FROM store_orders so
+              WHERE so.client_id = c.id
+                AND so.status = 'aguardando_aprovacao_mae'
+                AND (c.store_budget_reset_at IS NULL OR so.created_at > c.store_budget_reset_at)
+            ), 0) AS store_budget_pending,
+            c.cep, c.address, c.address_number, c.complement, c.neighborhood, c.city, c.state
+     FROM clients c
+     WHERE c.parent_client_id = ?
+     ORDER BY c.created_at DESC`,
     [parentId],
     (err, branches) => {
       if (err) {
         console.error('Erro ao listar sedes filhas:', err);
         return res.status(500).json({ error: 'Erro ao buscar sedes cadastradas.' });
       }
-      res.json(branches || []);
+      const enriched = (branches || []).map(b => {
+        const hasLimit = b.store_budget_limit !== null && b.store_budget_limit !== undefined;
+        const limitVal = hasLimit ? Number(Number(b.store_budget_limit).toFixed(2)) : null;
+        const usedVal = Number((parseFloat(b.store_budget_used) || 0).toFixed(2));
+        const pendingVal = Number((parseFloat(b.store_budget_pending) || 0).toFixed(2));
+        const remainingVal = hasLimit ? Number(Math.max(0, limitVal - usedVal).toFixed(2)) : null;
+        return {
+          ...b,
+          store_budget_limit: limitVal,
+          store_budget_used: usedVal,
+          store_budget_pending: pendingVal,
+          store_budget_remaining: remainingVal
+        };
+      });
+      res.json(enriched);
     }
   );
 });
@@ -166,6 +212,7 @@ router.post('/branches', (req, res) => {
     status,
     can_access_flow,
     can_access_store,
+    store_budget_limit,
     cep,
     address,
     address_number,
@@ -185,6 +232,12 @@ router.post('/branches', (req, res) => {
     return res.status(400).json({ error: 'A senha de acesso deve ter pelo menos 6 caracteres.' });
   }
 
+  const parsedBudget = parseBudgetLimitInput(store_budget_limit);
+  if (parsedBudget.error) {
+    return res.status(400).json({ error: parsedBudget.error });
+  }
+  const budgetLimitValue = parsedBudget.provided ? parsedBudget.value : null;
+
   const cleanEmail = email.trim().toLowerCase();
   const passwordHash = hashPassword(String(password).trim());
   const branchStatus = status === 'inactive' ? 'inactive' : 'active';
@@ -202,9 +255,9 @@ router.post('/branches', (req, res) => {
   db.run(
     `INSERT INTO clients (
       name, email, password_hash, cnpj_cpf, phone, role, status,
-      parent_client_id, branch_number, can_access_flow, can_access_store,
+      parent_client_id, branch_number, can_access_flow, can_access_store, store_budget_limit,
       cep, address, address_number, complement, neighborhood, city, state
-    ) VALUES (?, ?, ?, ?, ?, 'client', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, 'client', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       name.trim(),
       cleanEmail,
@@ -216,6 +269,7 @@ router.post('/branches', (req, res) => {
       String(branch_number).trim(),
       flowAccess,
       storeAccess,
+      budgetLimitValue,
       cep.replace(/\D/g, ''),
       address.trim(),
       address_number ? String(address_number).trim() : 'S/N',
@@ -291,6 +345,8 @@ router.put('/branches/:branchId', (req, res) => {
       status,
       can_access_flow,
       can_access_store,
+      store_budget_limit,
+      reset_budget_usage,
       cep,
       address,
       address_number,
@@ -299,6 +355,13 @@ router.put('/branches/:branchId', (req, res) => {
       city,
       state
     } = req.body;
+
+    const parsedBudget = parseBudgetLimitInput(store_budget_limit);
+    if (parsedBudget.error) {
+      return res.status(400).json({ error: parsedBudget.error });
+    }
+    const finalBudgetLimit = parsedBudget.provided ? parsedBudget.value : branch.store_budget_limit;
+    const shouldResetBudget = reset_budget_usage === true || reset_budget_usage === 1 || reset_budget_usage === '1';
 
     const incomingCnpj = cnpj_cpf !== undefined ? cnpj_cpf : cnpj;
     const finalName = name ? name.trim() : branch.name;
@@ -336,6 +399,8 @@ router.put('/branches/:branchId', (req, res) => {
       }
     };
 
+    const resetSqlFragment = shouldResetBudget ? ', store_budget_reset_at = CURRENT_TIMESTAMP' : '';
+
     if (password && String(password).trim().length > 0) {
       if (String(password).trim().length < 6) {
         return res.status(400).json({ error: 'A nova senha deve ter pelo menos 6 caracteres.' });
@@ -344,9 +409,9 @@ router.put('/branches/:branchId', (req, res) => {
       db.run(
         `UPDATE clients SET
           name = ?, branch_number = ?, email = ?, password_hash = ?, cnpj_cpf = ?, phone = ?, status = ?,
-          can_access_flow = ?, can_access_store = ?, cep = ?, address = ?, address_number = ?, complement = ?, neighborhood = ?, city = ?, state = ?
+          can_access_flow = ?, can_access_store = ?, store_budget_limit = ?${resetSqlFragment}, cep = ?, address = ?, address_number = ?, complement = ?, neighborhood = ?, city = ?, state = ?
          WHERE id = ?`,
-        [finalName, finalBranchNum, finalEmail, pHash, finalCnpj, finalPhone, finalStatus, flowAccess, storeAccess, finalCep, finalAddress, finalNumber, finalComplement, finalNeighborhood, finalCity, finalState, branchId],
+        [finalName, finalBranchNum, finalEmail, pHash, finalCnpj, finalPhone, finalStatus, flowAccess, storeAccess, finalBudgetLimit, finalCep, finalAddress, finalNumber, finalComplement, finalNeighborhood, finalCity, finalState, branchId],
         function (uErr) {
           if (uErr) {
             return res.status(500).json({ error: 'Erro ao atualizar dados da sede.' });
@@ -359,9 +424,9 @@ router.put('/branches/:branchId', (req, res) => {
       db.run(
         `UPDATE clients SET
           name = ?, branch_number = ?, email = ?, cnpj_cpf = ?, phone = ?, status = ?,
-          can_access_flow = ?, can_access_store = ?, cep = ?, address = ?, address_number = ?, complement = ?, neighborhood = ?, city = ?, state = ?
+          can_access_flow = ?, can_access_store = ?, store_budget_limit = ?${resetSqlFragment}, cep = ?, address = ?, address_number = ?, complement = ?, neighborhood = ?, city = ?, state = ?
          WHERE id = ?`,
-        [finalName, finalBranchNum, finalEmail, finalCnpj, finalPhone, finalStatus, flowAccess, storeAccess, finalCep, finalAddress, finalNumber, finalComplement, finalNeighborhood, finalCity, finalState, branchId],
+        [finalName, finalBranchNum, finalEmail, finalCnpj, finalPhone, finalStatus, flowAccess, storeAccess, finalBudgetLimit, finalCep, finalAddress, finalNumber, finalComplement, finalNeighborhood, finalCity, finalState, branchId],
         function (uErr) {
           if (uErr) {
             return res.status(500).json({ error: 'Erro ao atualizar dados da sede.' });
@@ -371,6 +436,44 @@ router.put('/branches/:branchId', (req, res) => {
         }
       );
     }
+  });
+});
+
+// POST /api/clients/branches/:branchId/reset-budget - Zerar consumo / renovar verba da Sede Filho na Loja
+router.post('/branches/:branchId/reset-budget', (req, res) => {
+  const branchId = parseInt(req.params.branchId, 10);
+  if (isNaN(branchId)) {
+    return res.status(400).json({ error: 'ID da sede inválido.' });
+  }
+
+  db.get('SELECT * FROM clients WHERE id = ?', [branchId], (err, branch) => {
+    if (err || !branch || !branch.parent_client_id) {
+      return res.status(404).json({ error: 'Sede não encontrada.' });
+    }
+    if (req.isClient && Number(branch.parent_client_id) !== Number(req.clientId)) {
+      return res.status(403).json({ error: 'Você não tem permissão para renovar a verba desta sede.' });
+    }
+
+    const parsedBudget = parseBudgetLimitInput(req.body?.store_budget_limit);
+    if (parsedBudget.error) {
+      return res.status(400).json({ error: parsedBudget.error });
+    }
+    const nextLimit = parsedBudget.provided ? parsedBudget.value : branch.store_budget_limit;
+
+    db.run(
+      `UPDATE clients SET store_budget_limit = ?, store_budget_reset_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      [nextLimit, branchId],
+      function (uErr) {
+        if (uErr) {
+          return res.status(500).json({ error: 'Erro ao renovar verba da sede.' });
+        }
+        res.json({
+          success: true,
+          message: 'Consumo da verba zerado com sucesso! O saldo da sede foi renovado.',
+          store_budget_limit: nextLimit
+        });
+      }
+    );
   });
 });
 

@@ -7668,6 +7668,80 @@ function updateStoreCheckoutTotals() {
   }
   if (freightEl) freightEl.textContent = formatCurrencyBR(freight);
   if (totalEl) totalEl.textContent = formatCurrencyBR(total);
+  renderStoreBudgetIndicators(total);
+}
+
+function renderStoreBudgetIndicators(orderTotal = 0) {
+  const budget = storeCartState && storeCartState.store_budget ? storeCartState.store_budget : null;
+  const catalogBanner = document.getElementById('store-catalog-budget-banner');
+  const checkoutNotice = document.getElementById('store-checkout-budget-notice');
+
+  if (!budget || !budget.has_limit) {
+    if (catalogBanner) {
+      catalogBanner.classList.add('hidden');
+      catalogBanner.innerHTML = '';
+    }
+    if (checkoutNotice) {
+      checkoutNotice.classList.add('hidden');
+      checkoutNotice.innerHTML = '';
+    }
+    return;
+  }
+
+  const limit = parseFloat(budget.limit) || 0;
+  const used = parseFloat(budget.used) || 0;
+  const remaining = Math.max(0, parseFloat(budget.remaining) || 0);
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 100;
+  const barColor = remaining <= 0 ? '#dc2626' : (pct >= 80 ? '#d97706' : '#16a34a');
+
+  if (catalogBanner) {
+    catalogBanner.classList.remove('hidden');
+    catalogBanner.innerHTML = `
+      <div style="background: #faf5ff; border: 1px solid #ddd6fe; border-radius: 10px; padding: 0.9rem 1.15rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
+        <div>
+          <div style="font-size: 0.72rem; font-weight: 800; text-transform: uppercase; color: #6b21a8;">Verba da Sede na Loja Virtual</div>
+          <div style="font-size: 0.84rem; color: #3b0764; margin-top: 0.15rem;">
+            Saldo disponível para aprovação automática: <strong style="color: ${remaining <= 0 ? '#dc2626' : '#15803d'}; font-size: 0.96rem;">${formatCurrencyBR(remaining)}</strong>
+            <span style="color: #6b21a8; font-size: 0.78rem; margin-left: 0.45rem;">(Utilizado: ${formatCurrencyBR(used)} de ${formatCurrencyBR(limit)})</span>
+          </div>
+          <div style="font-size: 0.74rem; color: #6b21a8; margin-top: 0.15rem;">
+            Pedidos acima do saldo disponível continuam permitidos e serão enviados para aprovação da Conta Mãe.
+          </div>
+        </div>
+        <div style="min-width: 180px; flex: 0 1 220px;">
+          <div style="display: flex; justify-content: space-between; font-size: 0.72rem; font-weight: 700; color: #5b21b6; margin-bottom: 4px;">
+            <span>Uso da verba</span>
+            <span>${pct}%</span>
+          </div>
+          <div style="height: 7px; width: 100%; background: #e9d5ff; border-radius: 999px; overflow: hidden;">
+            <div style="height: 100%; width: ${pct}%; background: ${barColor};"></div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (checkoutNotice) {
+    checkoutNotice.classList.remove('hidden');
+    const numericOrder = parseFloat(orderTotal) || 0;
+    const withinBudget = numericOrder <= remaining + 0.001;
+
+    if (withinBudget) {
+      checkoutNotice.innerHTML = `
+        <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 0.65rem 0.8rem; font-size: 0.76rem; color: #166534; line-height: 1.4;">
+          <strong>Dentro da verba disponível (${formatCurrencyBR(remaining)})</strong><br>
+          Este pedido será <strong>aprovado automaticamente</strong> ao finalizar (saldo restante após compra: <strong>${formatCurrencyBR(Math.max(0, remaining - numericOrder))}</strong>).
+        </div>
+      `;
+    } else {
+      checkoutNotice.innerHTML = `
+        <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 0.65rem 0.8rem; font-size: 0.76rem; color: #92400e; line-height: 1.4;">
+          <strong>Acima do saldo da verba (${formatCurrencyBR(remaining)} disponível)</strong><br>
+          Você pode finalizar normalmente — o pedido será enviado para <strong>aprovação da Conta Mãe (Matriz)</strong>.
+        </div>
+      `;
+    }
+  }
 }
 
 async function lookupStoreCep(cepVal) {
@@ -8057,6 +8131,8 @@ function renderClientStoreOrders() {
               <span style="font-size: 0.82rem; color: #475569;">Realizado em ${dateStr}</span>
               ${o.branch_number ? `<span style="font-size: 0.78rem; font-weight: 700; color: #59338f;">Sede Nº ${escapeHtml(o.branch_number)} — ${escapeHtml(o.client_name || '')}</span>` : (o.client_name ? `<span style="font-size: 0.78rem; font-weight: 700; color: #334155;">${escapeHtml(o.client_name)}</span>` : '')}
               ${(o.billing_name || o.billing_cnpj) ? `<span style="font-size: 0.78rem; font-weight: 700; color: #0f172a;">Faturar para: ${escapeHtml(o.billing_name || '')} ${o.billing_cnpj ? '(' + escapeHtml(o.billing_cnpj) + ')' : ''}</span>` : ''}
+              ${Number(o.auto_approved_by_budget) === 1 ? `<span style="font-size: 0.72rem; font-weight: 700; color: #15803d; background: #f0fdf4; border: 1px solid #bbf7d0; padding: 2px 7px; border-radius: 6px;">Aprovado via verba da sede</span>` : ''}
+              ${Number(o.budget_exceeded) === 1 ? `<span style="font-size: 0.72rem; font-weight: 700; color: #b45309; background: #fffbeb; border: 1px solid #fde68a; padding: 2px 7px; border-radius: 6px;">Ultrapassou a verba da sede</span>` : ''}
             </div>
             ${o.status === 'recusado_matriz' && o.mother_rejection_reason ? `<div style="font-size: 0.78rem; color: #dc2626; font-weight: 700;">Motivo da Recusa (Matriz): ${escapeHtml(o.mother_rejection_reason)}</div>` : ''}
           </div>
@@ -8753,11 +8829,41 @@ function handleStoreBillingOptionChange() {
 }
 window.handleStoreBillingOptionChange = handleStoreBillingOptionChange;
 
+function renderBranchBudgetCellHtml(b) {
+  const hasLimit = b.store_budget_limit !== null && b.store_budget_limit !== undefined;
+  const used = parseFloat(b.store_budget_used) || 0;
+  if (!hasLimit) {
+    return `
+      <div style="font-size: 0.74rem; color: #64748b; font-weight: 600;">Sem verba definida</div>
+      <div style="font-size: 0.68rem; color: #94a3b8;">Aprovação manual da Matriz</div>
+    `;
+  }
+  const limit = parseFloat(b.store_budget_limit) || 0;
+  const remaining = Math.max(0, limit - used);
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 100;
+  const barColor = remaining <= 0 ? '#dc2626' : (pct >= 80 ? '#d97706' : '#16a34a');
+  const remColor = remaining <= 0 ? '#dc2626' : '#15803d';
+
+  return `
+    <div style="min-width: 145px;">
+      <div style="font-size: 0.78rem; font-weight: 800; color: ${remColor};">
+        Saldo: ${formatCurrencyBR(remaining)}
+      </div>
+      <div style="font-size: 0.69rem; color: #64748b; margin-top: 1px;">
+        ${formatCurrencyBR(used)} / ${formatCurrencyBR(limit)}
+      </div>
+      <div style="height: 5px; width: 100%; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 4px;">
+        <div style="height: 100%; width: ${pct}%; background: ${barColor};"></div>
+      </div>
+    </div>
+  `;
+}
+
 async function loadMotherBranches() {
   const tbody = document.getElementById('mother-branches-tbody');
   if (!tbody) return;
 
-  tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--text-muted);">Carregando sedes e cooperativas vinculadas...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 2rem; color: var(--text-muted);">Carregando sedes e cooperativas vinculadas...</td></tr>';
 
   try {
     const res = await fetch('/api/clients/branches/list');
@@ -8765,7 +8871,7 @@ async function loadMotherBranches() {
     allMotherBranchesList = Array.isArray(data) ? data : [];
     renderMotherBranchesTable();
   } catch (err) {
-    tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 1.5rem; color: #dc2626;">Erro ao carregar sedes filhas.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 1.5rem; color: #dc2626;">Erro ao carregar sedes filhas.</td></tr>';
   }
 }
 window.loadMotherBranches = loadMotherBranches;
@@ -8788,7 +8894,7 @@ function renderMotherBranchesTable() {
   }
 
   if (filtered.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 2.25rem; color: var(--text-muted);">Nenhuma sede / usuário filho encontrado. Clique em "Cadastrar Nova Sede (Filho)" para criar o primeiro acesso.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 2.25rem; color: var(--text-muted);">Nenhuma sede / usuário filho encontrado. Clique em "Cadastrar Nova Sede (Filho)" para criar o primeiro acesso.</td></tr>';
     return;
   }
 
@@ -8819,6 +8925,7 @@ function renderMotherBranchesTable() {
         <td style="font-size: 0.8rem; max-width: 260px;">${addrLine}</td>
         <td>${escapeHtml(b.email)}</td>
         <td>${modulesText}</td>
+        <td>${renderBranchBudgetCellHtml(b)}</td>
         <td>${statusBadge}</td>
         <td style="text-align: right;">
           <div style="display: flex; gap: 0.4rem; justify-content: flex-end;">
@@ -8836,7 +8943,7 @@ async function loadAdminClientBranches(parentClientId) {
   const tbody = document.getElementById('admin-client-branches-tbody');
   if (!tbody || !parentClientId) return;
 
-  tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">Carregando sedes vinculadas...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">Carregando sedes vinculadas...</td></tr>';
 
   try {
     const res = await fetch(`/api/clients/branches/list?parent_id=${parentClientId}`);
@@ -8844,7 +8951,7 @@ async function loadAdminClientBranches(parentClientId) {
     allMotherBranchesList = Array.isArray(list) ? list : [];
 
     if (allMotherBranchesList.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--text-muted);">Este cliente não possui sedes/usuários filhos vinculados.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 2rem; color: var(--text-muted);">Este cliente não possui sedes/usuários filhos vinculados.</td></tr>';
       return;
     }
 
@@ -8872,6 +8979,7 @@ async function loadAdminClientBranches(parentClientId) {
           <td style="font-size: 0.8rem;">${addrLine}</td>
           <td>${escapeHtml(b.email)}</td>
           <td>${modulesText}</td>
+          <td>${renderBranchBudgetCellHtml(b)}</td>
           <td>${statusBadge}</td>
           <td style="text-align: right;">
             <div style="display: flex; gap: 0.4rem; justify-content: flex-end;">
@@ -8883,7 +8991,7 @@ async function loadAdminClientBranches(parentClientId) {
       `;
     }).join('');
   } catch (err) {
-    tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 1.5rem; color: #dc2626;">Erro ao carregar sedes do cliente.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 1.5rem; color: #dc2626;">Erro ao carregar sedes do cliente.</td></tr>';
   }
 }
 window.loadAdminClientBranches = loadAdminClientBranches;
@@ -8912,6 +9020,12 @@ function openBranchFormPage(branchId = null, returnTab = 'tab-mother-branches') 
   const pwdInput = document.getElementById('branch-form-password');
   const statusSelect = document.getElementById('branch-form-status');
 
+  const budgetInput = document.getElementById('branch-form-store-budget');
+  const budgetPanel = document.getElementById('branch-budget-usage-panel');
+  const dispLimit = document.getElementById('branch-budget-display-limit');
+  const dispUsed = document.getElementById('branch-budget-display-used');
+  const dispRem = document.getElementById('branch-budget-display-remaining');
+
   if (branchId) {
     const branch = allMotherBranchesList.find(b => Number(b.id) === Number(branchId));
     if (!branch) {
@@ -8938,6 +9052,21 @@ function openBranchFormPage(branchId = null, returnTab = 'tab-mother-branches') 
     document.getElementById('branch-form-neighborhood').value = branch.neighborhood || '';
     document.getElementById('branch-form-city').value = branch.city || '';
     document.getElementById('branch-form-state').value = branch.state || '';
+
+    const hasBudget = branch.store_budget_limit !== null && branch.store_budget_limit !== undefined;
+    if (budgetInput) budgetInput.value = hasBudget ? Number(branch.store_budget_limit).toFixed(2) : '';
+    if (budgetPanel) {
+      budgetPanel.classList.remove('hidden');
+      const usedVal = parseFloat(branch.store_budget_used) || 0;
+      const limitVal = hasBudget ? parseFloat(branch.store_budget_limit) || 0 : null;
+      const remVal = hasBudget ? Math.max(0, limitVal - usedVal) : null;
+      if (dispLimit) dispLimit.textContent = hasBudget ? formatCurrencyBR(limitVal) : 'Sem limite';
+      if (dispUsed) dispUsed.textContent = formatCurrencyBR(usedVal);
+      if (dispRem) {
+        dispRem.textContent = hasBudget ? formatCurrencyBR(remVal) : 'Manual';
+        dispRem.style.color = hasBudget ? (remVal <= 0 ? '#dc2626' : '#16a34a') : '#64748b';
+      }
+    }
   } else {
     if (titleEl) titleEl.textContent = 'Cadastrar Nova Sede (Usuário Filho)';
     if (pwdReqEl) pwdReqEl.textContent = '*';
@@ -8945,6 +9074,8 @@ function openBranchFormPage(branchId = null, returnTab = 'tab-mother-branches') 
     if (statusSelect) statusSelect.value = 'active';
     document.getElementById('branch-form-access-flow').checked = true;
     document.getElementById('branch-form-access-store').checked = true;
+    if (budgetInput) budgetInput.value = '';
+    if (budgetPanel) budgetPanel.classList.add('hidden');
   }
 
   switchTab('page-branch-form');
@@ -8994,6 +9125,7 @@ async function submitBranchForm(event) {
   }
 
   const cnpjVal = document.getElementById('branch-form-cnpj').value.trim();
+  const rawBudgetVal = document.getElementById('branch-form-store-budget')?.value?.trim() ?? '';
   const payload = {
     parent_client_id: parentClientId ? Number(parentClientId) : undefined,
     branch_number: document.getElementById('branch-form-number').value.trim(),
@@ -9006,6 +9138,7 @@ async function submitBranchForm(event) {
     status: document.getElementById('branch-form-status')?.value || 'active',
     can_access_flow: canFlow,
     can_access_store: canStore,
+    store_budget_limit: rawBudgetVal === '' ? null : rawBudgetVal,
     cep: document.getElementById('branch-form-cep').value.trim(),
     address: document.getElementById('branch-form-address').value.trim(),
     address_number: document.getElementById('branch-form-addr-number').value.trim(),
@@ -9027,12 +9160,71 @@ async function submitBranchForm(event) {
     if (!res.ok) throw new Error(data.error || 'Erro ao salvar sede.');
 
     if (typeof showToast === 'function') showToast(data.message || 'Sede salva com sucesso!', 'success');
+    if (branchFormReturnTab !== 'page-client-detail') {
+      loadMotherBranches();
+    }
     closeBranchFormPage();
   } catch (err) {
     alert(err.message);
   }
 }
 window.submitBranchForm = submitBranchForm;
+
+async function resetCurrentBranchBudget() {
+  const branchId = document.getElementById('branch-form-id')?.value;
+  if (!branchId) return;
+
+  const rawBudgetVal = document.getElementById('branch-form-store-budget')?.value?.trim() ?? '';
+  const msg = rawBudgetVal !== ''
+    ? `Deseja zerar o consumo atual desta sede e renovar o saldo disponível para R$ ${parseFloat(rawBudgetVal).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}?`
+    : 'Deseja zerar o contador de consumo acumulado desta sede? (Os pedidos antigos continuam salvos no histórico.)';
+
+  if (!confirm(msg)) return;
+
+  const btn = document.getElementById('btn-reset-branch-budget');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Renovando...';
+  }
+
+  try {
+    const res = await fetch(`/api/clients/branches/${branchId}/reset-budget`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ store_budget_limit: rawBudgetVal === '' ? null : rawBudgetVal })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao renovar verba.');
+
+    showToast(data.message || 'Consumo zerado e verba renovada!', 'success');
+
+    const dispLimit = document.getElementById('branch-budget-display-limit');
+    const dispUsed = document.getElementById('branch-budget-display-used');
+    const dispRem = document.getElementById('branch-budget-display-remaining');
+    const hasBudget = rawBudgetVal !== '';
+    const limitVal = hasBudget ? parseFloat(rawBudgetVal) || 0 : null;
+    if (dispLimit) dispLimit.textContent = hasBudget ? formatCurrencyBR(limitVal) : 'Sem limite';
+    if (dispUsed) dispUsed.textContent = formatCurrencyBR(0);
+    if (dispRem) {
+      dispRem.textContent = hasBudget ? formatCurrencyBR(limitVal) : 'Manual';
+      dispRem.style.color = hasBudget ? '#16a34a' : '#64748b';
+    }
+
+    if (branchFormReturnTab === 'page-client-detail' && activeManagingClientId) {
+      loadAdminClientBranches(activeManagingClientId);
+    } else {
+      loadMotherBranches();
+    }
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Zerar Consumo / Renovar Verba';
+    }
+  }
+}
+window.resetCurrentBranchBudget = resetCurrentBranchBudget;
 
 async function deleteBranchAccount(branchId, branchName) {
   if (!confirm(`Deseja realmente excluir ou desativar a sede "${branchName}"?`)) return;
@@ -9354,6 +9546,17 @@ function renderMotherApprovalsList() {
               <strong>Faturar para (CNPJ Pagador):</strong> <span style="color: var(--primary); font-weight: 800;">${escapeHtml(o.billing_name || o.client_name || '-')} ${o.billing_cnpj ? '(' + escapeHtml(o.billing_cnpj) + ')' : ''}</span>
               • <strong>Condição:</strong> ${escapeHtml(o.payment_method || '30 DIAS BOLETO')}
             </div>
+            ${Number(o.budget_exceeded) === 1 ? `
+              <div style="margin-top: 0.25rem; display: inline-flex; align-items: center; gap: 0.45rem; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; padding: 0.28rem 0.65rem; border-radius: 6px; font-size: 0.76rem; font-weight: 700; width: fit-content;">
+                <span>Limite de verba da sede ultrapassado</span>
+                ${o.budget_limit_snapshot !== null && o.budget_limit_snapshot !== undefined ? `<span style="font-weight: 600;">(Verba: ${formatCurrencyBR(o.budget_limit_snapshot)} • Saldo na hora do pedido: ${formatCurrencyBR(o.budget_remaining_snapshot || 0)})</span>` : ''}
+              </div>
+            ` : ''}
+            ${Number(o.auto_approved_by_budget) === 1 ? `
+              <div style="margin-top: 0.25rem; display: inline-flex; align-items: center; background: #f0fdf4; border: 1px solid #bbf7d0; color: #15803d; padding: 0.24rem 0.6rem; border-radius: 6px; font-size: 0.74rem; font-weight: 700; width: fit-content;">
+                Aprovado automaticamente dentro da verba da sede
+              </div>
+            ` : ''}
           </div>
 
           <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
