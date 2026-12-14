@@ -5721,11 +5721,15 @@ function renderClientsTable(clients) {
 
   tbody.innerHTML = clients.map(client => {
     const isChild = Boolean(client.parent_client_id);
+    const extraAdmins = Number(client.total_extra_users) || 0;
+    const extraAdminsBadge = (!isChild && extraAdmins > 0)
+      ? ` • +${extraAdmins} ${extraAdmins === 1 ? 'usuário admin' : 'usuários admin'}`
+      : '';
     const hierarchyTag = isChild
       ? `<div style="font-size: 0.72rem; color: #64748b; font-weight: 600;">Sede ${escapeHtml(client.branch_number || '')} • Matriz: ${escapeHtml(client.parent_name || '#' + client.parent_client_id)}</div>`
       : (client.total_branches > 0
-          ? `<div style="font-size: 0.72rem; color: #59338f; font-weight: 700;">Conta Mãe (${client.total_branches} ${client.total_branches === 1 ? 'sede filha' : 'sedes filhas'})</div>`
-          : `<div style="font-size: 0.72rem; color: #64748b; font-weight: 600;">Conta Principal</div>`);
+          ? `<div style="font-size: 0.72rem; color: #59338f; font-weight: 700;">Conta Mãe (${client.total_branches} ${client.total_branches === 1 ? 'sede filha' : 'sedes filhas'})${extraAdminsBadge}</div>`
+          : `<div style="font-size: 0.72rem; color: ${extraAdmins > 0 ? '#59338f' : '#64748b'}; font-weight: ${extraAdmins > 0 ? '700' : '600'};">Conta Principal${extraAdminsBadge}</div>`);
 
     return `
       <tr>
@@ -5849,6 +5853,9 @@ async function openClientDetailPage(clientId) {
   if (typeof loadAdminClientBranches === 'function') {
     loadAdminClientBranches(clientId);
   }
+  if (typeof loadMotherAccountUsers === 'function') {
+    loadMotherAccountUsers(clientId);
+  }
 }
 window.openClientDetailPage = openClientDetailPage;
 window.openManageClientModal = openClientDetailPage;
@@ -5869,6 +5876,9 @@ function switchClientDetailTab(tabName) {
   }
   if (tabName === 'branches' && activeManagingClientId && typeof loadAdminClientBranches === 'function') {
     loadAdminClientBranches(activeManagingClientId);
+  }
+  if (tabName === 'info' && activeManagingClientId && typeof loadMotherAccountUsers === 'function') {
+    loadMotherAccountUsers(activeManagingClientId);
   }
 }
 
@@ -6321,6 +6331,232 @@ async function submitEditClientInfo(event) {
     alert(err.message);
   }
 }
+
+// =========================================================================
+// USUÁRIOS ADMINISTRADORES ADICIONAIS DA CONTA MÃE
+// =========================================================================
+let currentMotherAccountUsers = [];
+
+async function loadMotherAccountUsers(clientId) {
+  const section = document.getElementById('client-mother-users-section');
+  const tbody = document.getElementById('admin-mother-users-tbody');
+  if (!section || !tbody) return;
+
+  tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 1.25rem;">Carregando usuários adicionais...</td></tr>';
+
+  try {
+    const res = await fetch(`/api/clients/${clientId}/users`);
+    const data = await res.json().catch(() => null);
+
+    if (!res.ok || !data) {
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #ef4444; padding: 1rem;">${escapeHtml((data && data.error) || 'Erro ao carregar usuários adicionais.')}</td></tr>`;
+      return;
+    }
+
+    if (data.is_mother === false) {
+      section.style.display = 'none';
+      currentMotherAccountUsers = [];
+      return;
+    }
+
+    section.style.display = 'block';
+    const users = Array.isArray(data.users) ? data.users : [];
+    currentMotherAccountUsers = users;
+
+    if (users.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 1.4rem;">
+            Nenhum usuário administrador adicional cadastrado para esta Conta Mãe.<br>
+            <small>Clique em <strong>"+ Adicionar Usuário Admin"</strong> para liberar novos logins com as mesmas permissões.</small>
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    tbody.innerHTML = users.map(u => {
+      const isActive = u.status !== 'inactive';
+      const statusBadge = isActive
+        ? '<span class="badge badge-success">Ativo</span>'
+        : '<span class="badge" style="background: #fef2f2; color: #dc2626; border: 1px solid #fecaca;">Inativo</span>';
+
+      return `
+        <tr>
+          <td style="font-weight: 700;">${escapeHtml(u.name)}</td>
+          <td style="font-size: 0.84rem;">${escapeHtml(u.email)}</td>
+          <td style="font-size: 0.84rem;">${escapeHtml(u.phone || '-')}</td>
+          <td>${statusBadge}</td>
+          <td style="text-align: right; white-space: nowrap;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="openMotherUserModal(${u.id})" style="padding: 0.3rem 0.65rem; font-size: 0.78rem;">
+              Editar
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="deleteMotherAccountUser(${u.id}, '${escapeHtml(u.name).replace(/'/g, "\\'")}')" style="padding: 0.3rem 0.55rem; font-size: 0.78rem; color: #ef4444; margin-left: 0.25rem;">
+              Excluir
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  } catch (err) {
+    console.error('Erro ao carregar usuários adicionais da conta mãe:', err);
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #ef4444; padding: 1rem;">Erro de conexão ao carregar usuários adicionais.</td></tr>';
+  }
+}
+window.loadMotherAccountUsers = loadMotherAccountUsers;
+
+function openMotherUserModal(userId = null) {
+  if (!activeManagingClientId) return;
+
+  const form = document.getElementById('form-mother-user');
+  if (form) form.reset();
+
+  const idInput = document.getElementById('mother-user-id');
+  const titleEl = document.getElementById('modal-mother-user-title');
+  const nameInput = document.getElementById('mother-user-name');
+  const emailInput = document.getElementById('mother-user-email');
+  const phoneInput = document.getElementById('mother-user-phone');
+  const statusInput = document.getElementById('mother-user-status');
+  const passInput = document.getElementById('mother-user-password');
+  const passLabel = document.getElementById('mother-user-password-label');
+  const passHint = document.getElementById('mother-user-password-hint');
+
+  if (passInput) passInput.type = 'password';
+
+  if (userId) {
+    const user = currentMotherAccountUsers.find(u => Number(u.id) === Number(userId));
+    if (!user) {
+      showToast('Usuário não encontrado na lista.', 'error');
+      return;
+    }
+    if (idInput) idInput.value = user.id;
+    if (titleEl) titleEl.innerText = 'Editar Usuário Admin (Conta Mãe)';
+    if (nameInput) nameInput.value = user.name || '';
+    if (emailInput) emailInput.value = user.email || '';
+    if (phoneInput) phoneInput.value = user.phone || '';
+    if (statusInput) statusInput.value = user.status === 'inactive' ? 'inactive' : 'active';
+    if (passInput) {
+      passInput.value = '';
+      passInput.required = false;
+      passInput.placeholder = 'Deixe em branco para manter a senha atual';
+    }
+    if (passLabel) passLabel.innerHTML = 'Nova Senha de Acesso (opcional)';
+    if (passHint) passHint.innerText = 'Preencha somente se desejar redefinir a senha deste usuário (mín. 6 caracteres).';
+  } else {
+    if (idInput) idInput.value = '';
+    if (titleEl) titleEl.innerText = 'Novo Usuário Admin (Conta Mãe)';
+    if (statusInput) statusInput.value = 'active';
+    if (passInput) {
+      passInput.value = '';
+      passInput.required = true;
+      passInput.placeholder = 'Mínimo de 6 caracteres';
+    }
+    if (passLabel) passLabel.innerHTML = 'Senha de Acesso <span style="color: #ef4444;">*</span>';
+    if (passHint) passHint.innerText = 'Defina uma senha com no mínimo 6 caracteres.';
+  }
+
+  openModal('modal-mother-user');
+}
+window.openMotherUserModal = openMotherUserModal;
+
+async function submitMotherUserForm(event) {
+  event.preventDefault();
+  if (!activeManagingClientId) return;
+
+  const userId = document.getElementById('mother-user-id')?.value?.trim();
+  const name = document.getElementById('mother-user-name')?.value?.trim();
+  const email = document.getElementById('mother-user-email')?.value?.trim();
+  const phone = document.getElementById('mother-user-phone')?.value?.trim();
+  const status = document.getElementById('mother-user-status')?.value || 'active';
+  const password = document.getElementById('mother-user-password')?.value || '';
+  const btn = document.getElementById('btn-submit-mother-user');
+
+  if (!name || !email) {
+    showToast('Informe o nome e o e-mail de login.', 'error');
+    return;
+  }
+
+  if (!userId && password.trim().length < 6) {
+    showToast('A senha deve possuir no mínimo 6 caracteres.', 'error');
+    return;
+  }
+
+  if (userId && password.trim().length > 0 && password.trim().length < 6) {
+    showToast('A nova senha deve possuir no mínimo 6 caracteres.', 'error');
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = 'Salvando...';
+  }
+
+  try {
+    const url = userId
+      ? `/api/clients/${activeManagingClientId}/users/${userId}`
+      : `/api/clients/${activeManagingClientId}/users`;
+    const method = userId ? 'PUT' : 'POST';
+
+    const payload = { name, email, phone, status };
+    if (password.trim().length > 0) {
+      payload.password = password.trim();
+    }
+
+    const res = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Erro ao salvar usuário administrador.');
+    }
+
+    showToast(data.message || 'Usuário administrador salvo com sucesso!', 'success');
+    closeModal('modal-mother-user');
+    await loadMotherAccountUsers(activeManagingClientId);
+    if (typeof loadClients === 'function') {
+      loadClients();
+    }
+  } catch (err) {
+    console.error('Erro ao salvar usuário admin da conta mãe:', err);
+    showToast(err.message, 'error');
+    alert(err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = 'Salvar Usuário';
+    }
+  }
+}
+window.submitMotherUserForm = submitMotherUserForm;
+
+async function deleteMotherAccountUser(userId, userName) {
+  if (!activeManagingClientId || !userId) return;
+  const confirmed = confirm(`Deseja realmente remover o acesso adicional "${userName}" desta Conta Mãe?`);
+  if (!confirmed) return;
+
+  try {
+    const res = await fetch(`/api/clients/${activeManagingClientId}/users/${userId}`, {
+      method: 'DELETE'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Erro ao remover usuário.');
+    }
+    showToast(data.message || 'Usuário removido com sucesso.', 'success');
+    await loadMotherAccountUsers(activeManagingClientId);
+    if (typeof loadClients === 'function') {
+      loadClients();
+    }
+  } catch (err) {
+    console.error('Erro ao remover usuário admin da conta mãe:', err);
+    showToast(err.message, 'error');
+    alert(err.message);
+  }
+}
+window.deleteMotherAccountUser = deleteMotherAccountUser;
 window.submitEditClientInfo = submitEditClientInfo;
 
 async function deleteClientAccount(clientId, clientName) {

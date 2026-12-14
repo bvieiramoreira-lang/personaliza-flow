@@ -36,6 +36,16 @@ function tenantMiddleware(req, res, next) {
       req.canAccessFinance = row && row.can_access_finance !== undefined && row.can_access_finance !== null
         ? Number(row.can_access_finance) !== 0
         : true;
+      req.subUserId = decoded.sub_user_id ? Number(decoded.sub_user_id) : null;
+
+      if (req.subUserId) {
+        return db.get('SELECT id, status FROM client_users WHERE id = ? AND client_id = ?', [req.subUserId, req.clientId], (suErr, suRow) => {
+          if (suErr || !suRow || suRow.status !== 'active') {
+            return res.status(403).json({ error: 'Este acesso de usuário foi desativado ou removido.' });
+          }
+          next();
+        });
+      }
       next();
     });
   } else if (decoded && decoded.role === 'admin') {

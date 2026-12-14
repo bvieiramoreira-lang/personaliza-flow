@@ -3,7 +3,37 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 const db = require('../database');
-const { hashPassword } = require('../seed');
+const { hashPassword } = require('./auth');
+
+function checkGlobalEmailExists(email, excludeClientId, excludeSubUserId, callback) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return callback(null, false);
+
+  const clientSql = excludeClientId
+    ? 'SELECT id FROM clients WHERE LOWER(email) = ? AND id != ? LIMIT 1'
+    : 'SELECT id FROM clients WHERE LOWER(email) = ? LIMIT 1';
+  const clientParams = excludeClientId ? [cleanEmail, excludeClientId] : [cleanEmail];
+
+  db.get(clientSql, clientParams, (cErr, cRow) => {
+    if (cErr) return callback(cErr);
+    if (cRow) return callback(null, true);
+
+    const subSql = excludeSubUserId
+      ? 'SELECT id FROM client_users WHERE LOWER(email) = ? AND id != ? LIMIT 1'
+      : 'SELECT id FROM client_users WHERE LOWER(email) = ? LIMIT 1';
+    const subParams = excludeSubUserId ? [cleanEmail, excludeSubUserId] : [cleanEmail];
+
+    db.get(subSql, subParams, (sErr, sRow) => {
+      if (sErr) return callback(sErr);
+      callback(null, Boolean(sRow));
+    });
+  });
+}
+
+function canManageMotherUsers(req, targetClientId) {
+  if (!req.isClient) return true;
+  return !req.parentClientId && Number(req.clientId) === Number(targetClientId);
+}
 
 // GET /api/clients - Listar todos os clientes cadastrados com estatísticas
 router.get('/', (req, res) => {
@@ -18,6 +48,7 @@ router.get('/', (req, res) => {
       c.cep, c.address, c.address_number, c.complement, c.neighborhood, c.city, c.state,
       (SELECT p.name FROM clients p WHERE p.id = c.parent_client_id) as parent_name,
       (SELECT COUNT(*) FROM clients b WHERE b.parent_client_id = c.id) as total_branches,
+      (SELECT COUNT(*) FROM client_users cu WHERE cu.client_id = c.id AND cu.status = 'active') as total_extra_users,
       (SELECT COUNT(*) FROM products p WHERE p.client_id = c.id) as total_products,
       (SELECT COUNT(*) FROM shipments s WHERE s.client_id = c.id) as total_shipments,
       (SELECT COALESCE(SUM(s.final_freight_price), 0) FROM shipments s WHERE (s.client_id = c.id OR s.parent_client_id = c.id) AND s.status NOT IN ('draft', 'em_aberto', 'cancelado') AND (s.payment_status IS NULL OR s.payment_status != 'pago')) +
@@ -160,6 +191,14 @@ router.post('/branches', (req, res) => {
   const flowAccess = (can_access_flow === false || can_access_flow === 0 || can_access_flow === '0') ? 0 : 1;
   const storeAccess = (can_access_store === false || can_access_store === 0 || can_access_store === '0') ? 0 : 1;
 
+  checkGlobalEmailExists(cleanEmail, null, null, (emailErr, exists) => {
+    if (emailErr) {
+      return res.status(500).json({ error: 'Erro ao validar e-mail da sede.' });
+    }
+    if (exists) {
+      return res.status(400).json({ error: 'Já existe um usuário cadastrado com este e-mail de login.' });
+    }
+
   db.run(
     `INSERT INTO clients (
       name, email, password_hash, cnpj_cpf, phone, role, status,
@@ -222,6 +261,7 @@ router.post('/branches', (req, res) => {
       });
     }
   );
+  });
 });
 
 // PUT /api/clients/branches/:branchId - Atualizar Sede / Usuário Filho
@@ -361,6 +401,241 @@ router.delete('/branches/:branchId', (req, res) => {
   });
 });
 
+// =========================================================================
+// USUÁRIOS ADMINISTRADORES ADICIONAIS DA CONTA MÃE (mesmas permissões)
+// =========================================================================
+
+// GET /api/clients/:id/users - Listar usuários administradores adicionais da Conta Mãe
+router.get('/:id/users', (req, res) => {
+  const clientId = parseInt(req.params.id, 10);
+  if (isNaN(clientId)) {
+    return res.status(400).json({ error: 'ID de cliente inválido.' });
+  }
+
+  if (!canManageMotherUsers(req, clientId)) {
+    return res.status(403).json({ error: 'Sem permissão para visualizar usuários desta conta.' });
+  }
+
+  db.get(
+    `SELECT id, name, role, parent_client_id FROM clients WHERE id = ?`,
+    [clientId],
+    (cErr, client) => {
+      if (cErr) {
+        return res.status(500).json({ error: 'Erro ao consultar conta do cliente.' });
+      }
+      if (!client || client.role !== 'client') {
+        return res.status(404).json({ error: 'Cliente não encontrado.' });
+      }
+      if (client.parent_client_id) {
+        return res.json({ is_mother: false, users: [] });
+      }
+
+      db.all(
+        `SELECT id, client_id, name, email, phone, status, created_at
+         FROM client_users
+         WHERE client_id = ?
+         ORDER BY id DESC`,
+        [clientId],
+        (uErr, rows) => {
+          if (uErr) {
+            console.error('Erro ao listar usuários da conta mãe:', uErr);
+            return res.status(500).json({ error: 'Erro ao listar usuários adicionais.' });
+          }
+          res.json({ is_mother: true, users: rows || [] });
+        }
+      );
+    }
+  );
+});
+
+// POST /api/clients/:id/users - Cadastrar novo usuário administrador da Conta Mãe
+router.post('/:id/users', (req, res) => {
+  const clientId = parseInt(req.params.id, 10);
+  if (isNaN(clientId)) {
+    return res.status(400).json({ error: 'ID de cliente inválido.' });
+  }
+
+  if (!canManageMotherUsers(req, clientId)) {
+    return res.status(403).json({ error: 'Sem permissão para cadastrar usuários nesta conta.' });
+  }
+
+  const { name, email, password, phone, status } = req.body || {};
+
+  if (!name || !String(name).trim() || !email || !String(email).trim() || !password) {
+    return res.status(400).json({ error: 'Nome, e-mail e senha são obrigatórios.' });
+  }
+
+  const cleanPass = String(password).trim();
+  if (cleanPass.length < 6) {
+    return res.status(400).json({ error: 'A senha deve possuir no mínimo 6 caracteres.' });
+  }
+
+  const cleanName = String(name).trim();
+  const cleanEmail = String(email).trim().toLowerCase();
+  const cleanPhone = phone ? String(phone).trim() : null;
+  const cleanStatus = status === 'inactive' ? 'inactive' : 'active';
+
+  db.get(
+    `SELECT id, name, role, parent_client_id FROM clients WHERE id = ?`,
+    [clientId],
+    (cErr, client) => {
+      if (cErr) {
+        return res.status(500).json({ error: 'Erro ao consultar conta do cliente.' });
+      }
+      if (!client || client.role !== 'client') {
+        return res.status(404).json({ error: 'Cliente não encontrado.' });
+      }
+      if (client.parent_client_id) {
+        return res.status(400).json({ error: 'Usuários administradores adicionais só podem ser cadastrados na Conta Mãe.' });
+      }
+
+      checkGlobalEmailExists(cleanEmail, null, null, (eErr, exists) => {
+        if (eErr) {
+          return res.status(500).json({ error: 'Erro ao validar disponibilidade do e-mail.' });
+        }
+        if (exists) {
+          return res.status(400).json({ error: 'Já existe um usuário cadastrado com este e-mail de acesso.' });
+        }
+
+        const passwordHash = hashPassword(cleanPass);
+        db.run(
+          `INSERT INTO client_users (client_id, name, email, password_hash, phone, status)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [clientId, cleanName, cleanEmail, passwordHash, cleanPhone, cleanStatus],
+          function (insErr) {
+            if (insErr) {
+              if (insErr.message && insErr.message.includes('UNIQUE constraint failed')) {
+                return res.status(400).json({ error: 'Já existe um usuário cadastrado com este e-mail de acesso.' });
+              }
+              console.error('Erro ao cadastrar usuário da conta mãe:', insErr);
+              return res.status(500).json({ error: 'Erro ao salvar novo usuário administrador.' });
+            }
+
+            res.status(201).json({
+              success: true,
+              message: 'Usuário administrador da Conta Mãe cadastrado com sucesso!',
+              user: {
+                id: this.lastID,
+                client_id: clientId,
+                name: cleanName,
+                email: cleanEmail,
+                phone: cleanPhone,
+                status: cleanStatus
+              }
+            });
+          }
+        );
+      });
+    }
+  );
+});
+
+// PUT /api/clients/:id/users/:userId - Atualizar usuário administrador da Conta Mãe
+router.put('/:id/users/:userId', (req, res) => {
+  const clientId = parseInt(req.params.id, 10);
+  const userId = parseInt(req.params.userId, 10);
+  if (isNaN(clientId) || isNaN(userId)) {
+    return res.status(400).json({ error: 'Parâmetros inválidos.' });
+  }
+
+  if (!canManageMotherUsers(req, clientId)) {
+    return res.status(403).json({ error: 'Sem permissão para editar usuários desta conta.' });
+  }
+
+  db.get(
+    `SELECT * FROM client_users WHERE id = ? AND client_id = ?`,
+    [userId, clientId],
+    (gErr, existing) => {
+      if (gErr) {
+        return res.status(500).json({ error: 'Erro ao buscar usuário adicional.' });
+      }
+      if (!existing) {
+        return res.status(404).json({ error: 'Usuário adicional não encontrado.' });
+      }
+
+      const { name, email, password, phone, status } = req.body || {};
+      const finalName = name !== undefined && String(name).trim() ? String(name).trim() : existing.name;
+      const finalEmail = email !== undefined && String(email).trim() ? String(email).trim().toLowerCase() : existing.email;
+      const finalPhone = phone !== undefined ? (String(phone).trim() || null) : existing.phone;
+      const finalStatus = status === 'inactive' ? 'inactive' : (status === 'active' ? 'active' : (existing.status || 'active'));
+
+      const hasPasswordUpdate = password !== undefined && String(password).trim().length > 0;
+      if (hasPasswordUpdate && String(password).trim().length < 6) {
+        return res.status(400).json({ error: 'A nova senha deve possuir no mínimo 6 caracteres.' });
+      }
+
+      checkGlobalEmailExists(finalEmail, null, userId, (eErr, exists) => {
+        if (eErr) {
+          return res.status(500).json({ error: 'Erro ao validar disponibilidade do e-mail.' });
+        }
+        if (exists) {
+          return res.status(400).json({ error: 'Já existe outro usuário cadastrado com este e-mail de acesso.' });
+        }
+
+        const sql = hasPasswordUpdate
+          ? `UPDATE client_users SET name = ?, email = ?, phone = ?, status = ?, password_hash = ? WHERE id = ? AND client_id = ?`
+          : `UPDATE client_users SET name = ?, email = ?, phone = ?, status = ? WHERE id = ? AND client_id = ?`;
+        const params = hasPasswordUpdate
+          ? [finalName, finalEmail, finalPhone, finalStatus, hashPassword(String(password).trim()), userId, clientId]
+          : [finalName, finalEmail, finalPhone, finalStatus, userId, clientId];
+
+        db.run(sql, params, function (uErr) {
+          if (uErr) {
+            if (uErr.message && uErr.message.includes('UNIQUE constraint failed')) {
+              return res.status(400).json({ error: 'Já existe outro usuário cadastrado com este e-mail de acesso.' });
+            }
+            console.error('Erro ao atualizar usuário da conta mãe:', uErr);
+            return res.status(500).json({ error: 'Erro ao atualizar usuário administrador.' });
+          }
+
+          res.json({
+            success: true,
+            message: hasPasswordUpdate
+              ? 'Usuário e senha atualizados com sucesso!'
+              : 'Usuário atualizado com sucesso!',
+            user: {
+              id: userId,
+              client_id: clientId,
+              name: finalName,
+              email: finalEmail,
+              phone: finalPhone,
+              status: finalStatus
+            }
+          });
+        });
+      });
+    }
+  );
+});
+
+// DELETE /api/clients/:id/users/:userId - Remover usuário administrador da Conta Mãe
+router.delete('/:id/users/:userId', (req, res) => {
+  const clientId = parseInt(req.params.id, 10);
+  const userId = parseInt(req.params.userId, 10);
+  if (isNaN(clientId) || isNaN(userId)) {
+    return res.status(400).json({ error: 'Parâmetros inválidos.' });
+  }
+
+  if (!canManageMotherUsers(req, clientId)) {
+    return res.status(403).json({ error: 'Sem permissão para remover usuários desta conta.' });
+  }
+
+  db.run(
+    `DELETE FROM client_users WHERE id = ? AND client_id = ?`,
+    [userId, clientId],
+    function (delErr) {
+      if (delErr) {
+        console.error('Erro ao remover usuário da conta mãe:', delErr);
+        return res.status(500).json({ error: 'Erro ao remover usuário administrador.' });
+      }
+      if (this.changes === 0) {
+        return res.status(404).json({ error: 'Usuário adicional não encontrado.' });
+      }
+      res.json({ success: true, message: 'Usuário administrador removido com sucesso.' });
+    }
+  );
+});
+
 // GET /api/clients/:id - Detalhes completos de um cliente específico (Produtos, Carteira, Dados, Sedes)
 router.get('/:id', (req, res) => {
   const clientId = req.params.id;
@@ -458,6 +733,14 @@ router.post('/', (req, res) => {
   const passwordHash = hashPassword(password);
   const financeAccess = (can_access_finance === false || can_access_finance === 0 || can_access_finance === '0') ? 0 : 1;
 
+  checkGlobalEmailExists(cleanEmail, null, null, (emailErr, exists) => {
+    if (emailErr) {
+      return res.status(500).json({ error: 'Erro ao validar disponibilidade do e-mail.' });
+    }
+    if (exists) {
+      return res.status(400).json({ error: 'Já existe um cliente ou usuário cadastrado com este e-mail.' });
+    }
+
   db.run(
     `INSERT INTO clients (name, email, password_hash, cnpj_cpf, phone, role, status, can_access_finance) VALUES (?, ?, ?, ?, ?, 'client', 'active', ?)`,
     [name.trim(), cleanEmail, passwordHash, cnpj_cpf || null, phone || null, financeAccess],
@@ -485,6 +768,7 @@ router.post('/', (req, res) => {
       });
     }
   );
+  });
 });
 
 // PUT /api/clients/:id - Atualizar cliente
@@ -502,6 +786,14 @@ router.put('/:id', (req, res) => {
   const finalEmail = email ? email.trim().toLowerCase() : '';
   const hasFinanceUpdate = !req.isClient && can_access_finance !== undefined;
   const financeAccessVal = (can_access_finance === false || can_access_finance === 0 || can_access_finance === '0') ? 0 : 1;
+
+  checkGlobalEmailExists(finalEmail, clientId, null, (emailErr, exists) => {
+    if (emailErr) {
+      return res.status(500).json({ error: 'Erro ao validar disponibilidade do e-mail.' });
+    }
+    if (exists) {
+      return res.status(400).json({ error: 'Já existe outro cliente ou usuário cadastrado com este e-mail.' });
+    }
 
   if (password && password.trim().length > 0) {
     const cleanPass = password.trim();
@@ -533,6 +825,7 @@ router.put('/:id', (req, res) => {
       }
     );
   }
+  });
 });
 
 // DELETE /api/clients/:id - Excluir cliente e seus dados (com exclusão em cascata de produtos, remessas e regras)
@@ -613,6 +906,12 @@ router.delete('/:id', (req, res) => {
         // 8. Remover todos os produtos vinculados a este cliente
         db.run(
           'DELETE FROM products WHERE client_id = ?',
+          [clientId]
+        );
+
+        // 8.5. Remover usuários administradores adicionais da Conta Mãe
+        db.run(
+          'DELETE FROM client_users WHERE client_id = ?',
           [clientId]
         );
 

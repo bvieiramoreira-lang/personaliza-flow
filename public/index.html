@@ -1245,6 +1245,44 @@
                 <button type="submit" class="btn btn-primary">Salvar Alterações</button>
               </div>
             </form>
+
+            <!-- Usuários Administradores Adicionais da Conta Mãe -->
+            <div id="client-mother-users-section" style="margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid var(--border-color);">
+              <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem;">
+                <div>
+                  <h3 style="font-size: 1rem; font-weight: 800; color: var(--text-primary); margin: 0 0 0.25rem 0;">
+                    Usuários Administradores da Conta Mãe (Acessos Adicionais)
+                  </h3>
+                  <p style="font-size: 0.82rem; color: var(--text-muted); margin: 0;">
+                    Cadastre outros logins de e-mail e senha para a equipe desta Conta Mãe. Todos os usuários abaixo acessam a <strong>mesma conta</strong> com as <strong>mesmas permissões</strong>.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" onclick="openMotherUserModal()" style="white-space: nowrap;">
+                  + Adicionar Usuário Admin
+                </button>
+              </div>
+
+              <div class="table-responsive">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Nome do Usuário</th>
+                      <th>E-mail de Login</th>
+                      <th>Telefone / WhatsApp</th>
+                      <th>Status</th>
+                      <th style="text-align: right;">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody id="admin-mother-users-tbody">
+                    <tr>
+                      <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 1.25rem;">
+                        Carregando usuários adicionais...
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
 
           <!-- Conteúdo da Sub-Aba 4: Sedes / Usuários Filhos (Admin) -->
@@ -3988,6 +4026,69 @@ Headers:
     </div>
   </div>
 
-  <script src="js/app.js?v=1803500012"></script>
+  <!-- MODAL: CADASTRAR / EDITAR USUÁRIO ADMIN ADICIONAL DA CONTA MÃE -->
+  <div id="modal-mother-user" class="modal-backdrop hidden">
+    <div class="modal-content" style="max-width: 520px;">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-mother-user-title" class="card-title" style="margin: 0;">Novo Usuário Admin (Conta Mãe)</h2>
+          <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.2rem;">
+            Este login terá acesso completo à Conta Mãe com as mesmas permissões do cadastro principal.
+          </div>
+        </div>
+        <button type="button" class="modal-close" onclick="closeModal('modal-mother-user')">&times;</button>
+      </div>
+
+      <form id="form-mother-user" onsubmit="submitMotherUserForm(event)">
+        <input type="hidden" id="mother-user-id">
+
+        <div class="form-group" style="margin-bottom: 0.85rem;">
+          <label for="mother-user-name">Nome Completo <span style="color: #ef4444;">*</span></label>
+          <input type="text" id="mother-user-name" placeholder="Ex: Maria Silva (Operações)" required>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 0.85rem;">
+          <label for="mother-user-email">E-mail de Acesso (Login) <span style="color: #ef4444;">*</span></label>
+          <input type="email" id="mother-user-email" placeholder="ex: maria@empresa.com.br" required>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.85rem;">
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="mother-user-phone">Telefone / WhatsApp</label>
+            <input type="text" id="mother-user-phone" placeholder="(11) 99999-9999">
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="mother-user-status">Status do Acesso</label>
+            <select id="mother-user-status">
+              <option value="active">Ativo (Liberado)</option>
+              <option value="inactive">Inativo (Bloqueado)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 1rem;">
+          <label for="mother-user-password">
+            <span id="mother-user-password-label">Senha de Acesso <span style="color: #ef4444;">*</span></span>
+          </label>
+          <div style="position: relative; display: flex; align-items: center;">
+            <input type="password" id="mother-user-password" placeholder="Mínimo de 6 caracteres" style="padding-right: 2.75rem; width: 100%;" minlength="6">
+            <button type="button" onclick="togglePasswordVisibility('mother-user-password', this)" title="Mostrar senha" style="position: absolute; right: 0.5rem; background: none; border: none; cursor: pointer; color: #64748b; padding: 0.4rem; display: flex; align-items: center; justify-content: center;">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <small id="mother-user-password-hint" style="color: var(--text-muted); font-size: 0.74rem; display: block; margin-top: 0.25rem;">
+            Defina uma senha com no mínimo 6 caracteres.
+          </small>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 0.6rem; padding-top: 0.75rem; border-top: 1px solid #e2e8f0;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-mother-user')">Cancelar</button>
+          <button type="submit" id="btn-submit-mother-user" class="btn btn-primary">Salvar Usuário</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="js/app.js?v=1803500013"></script>
 </body>
 </html>

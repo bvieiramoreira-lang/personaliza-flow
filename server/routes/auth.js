@@ -90,6 +90,7 @@ function generateToken(user) {
     email: user.email,
     role: user.role,
     parent_client_id: user.parent_client_id || null,
+    sub_user_id: user.sub_user_id || null,
     timestamp: Date.now()
   };
   const str = JSON.stringify(payload);
@@ -150,7 +151,61 @@ router.post('/login', (req, res) => {
         return res.status(500).json({ error: 'Erro no servidor ao autenticar usuário.' });
       }
 
-      if (!user || user.password_hash !== inputHash) {
+      if (!user) {
+        // Fallback: verificar se o e-mail pertence a um Usuário Admin Adicional da Conta Mãe (client_users)
+        return db.get(
+          `SELECT cu.id AS sub_user_id, cu.name AS sub_name, cu.email AS sub_email, cu.password_hash AS sub_password_hash,
+                  cu.phone AS sub_phone, cu.status AS sub_status,
+                  c.id, c.name AS company_name, c.role, c.status AS company_status, c.cnpj_cpf, c.phone AS company_phone,
+                  c.avatar_url, c.parent_client_id, c.branch_number, c.can_access_flow, c.can_access_store, c.can_access_finance,
+                  c.cep, c.address, c.address_number, c.complement, c.neighborhood, c.city, c.state
+           FROM client_users cu
+           JOIN clients c ON cu.client_id = c.id
+           WHERE LOWER(cu.email) = ?`,
+          [cleanEmail],
+          (subErr, subRow) => {
+            if (subErr) {
+              return res.status(500).json({ error: 'Erro no servidor ao autenticar usuário.' });
+            }
+            if (!subRow || subRow.sub_password_hash !== inputHash) {
+              recordFailedLoginAttempt(ip);
+              return res.status(401).json({ error: 'Credenciais inválidas. Verifique seu email e senha.' });
+            }
+            if (subRow.sub_status !== 'active' || subRow.company_status !== 'active') {
+              return res.status(403).json({ error: 'Sua conta está inativa. Entre em contato com o suporte.' });
+            }
+
+            clearLoginAttempts(ip);
+            const mergedUser = {
+              id: subRow.id,
+              sub_user_id: subRow.sub_user_id,
+              name: subRow.sub_name,
+              company_name: subRow.company_name,
+              email: subRow.sub_email,
+              role: subRow.role || 'client',
+              cnpj_cpf: subRow.cnpj_cpf,
+              phone: subRow.sub_phone || subRow.company_phone,
+              avatar_url: subRow.avatar_url || null,
+              parent_client_id: subRow.parent_client_id || null,
+              branch_number: subRow.branch_number || null,
+              can_access_flow: subRow.can_access_flow !== undefined && subRow.can_access_flow !== null ? Number(subRow.can_access_flow) : 1,
+              can_access_store: subRow.can_access_store !== undefined && subRow.can_access_store !== null ? Number(subRow.can_access_store) : 1,
+              can_access_finance: subRow.can_access_finance !== undefined && subRow.can_access_finance !== null ? Number(subRow.can_access_finance) : 1,
+              cep: subRow.cep || null,
+              address: subRow.address || null,
+              address_number: subRow.address_number || null,
+              complement: subRow.complement || null,
+              neighborhood: subRow.neighborhood || null,
+              city: subRow.city || null,
+              state: subRow.state || null
+            };
+            const token = generateToken(mergedUser);
+            return res.json({ success: true, token, user: mergedUser });
+          }
+        );
+      }
+
+      if (user.password_hash !== inputHash) {
         recordFailedLoginAttempt(ip);
         return res.status(401).json({ error: 'Credenciais inválidas. Verifique seu email e senha.' });
       }
@@ -198,6 +253,51 @@ router.get('/me', (req, res) => {
 
   if (!decoded) {
     return res.status(401).json({ error: 'Sessão expirada ou token inválido.' });
+  }
+
+  if (decoded.sub_user_id) {
+    return db.get(
+      `SELECT cu.id AS sub_user_id, cu.name AS sub_name, cu.email AS sub_email,
+              cu.phone AS sub_phone, cu.status AS sub_status,
+              c.id, c.name AS company_name, c.role, c.status AS company_status, c.cnpj_cpf, c.phone AS company_phone,
+              c.avatar_url, c.parent_client_id, c.branch_number, c.can_access_flow, c.can_access_store, c.can_access_finance,
+              c.cep, c.address, c.address_number, c.complement, c.neighborhood, c.city, c.state
+       FROM client_users cu
+       JOIN clients c ON cu.client_id = c.id
+       WHERE cu.id = ? AND c.id = ?`,
+      [decoded.sub_user_id, decoded.id],
+      (err, subRow) => {
+        if (err || !subRow || subRow.sub_status !== 'active' || subRow.company_status !== 'active') {
+          return res.status(401).json({ error: 'Usuário não encontrado ou inativo.' });
+        }
+        return res.json({
+          user: {
+            id: subRow.id,
+            sub_user_id: subRow.sub_user_id,
+            name: subRow.sub_name,
+            company_name: subRow.company_name,
+            email: subRow.sub_email,
+            role: subRow.role || 'client',
+            status: 'active',
+            cnpj_cpf: subRow.cnpj_cpf,
+            phone: subRow.sub_phone || subRow.company_phone,
+            avatar_url: subRow.avatar_url || null,
+            parent_client_id: subRow.parent_client_id || null,
+            branch_number: subRow.branch_number || null,
+            can_access_flow: subRow.can_access_flow !== undefined && subRow.can_access_flow !== null ? Number(subRow.can_access_flow) : 1,
+            can_access_store: subRow.can_access_store !== undefined && subRow.can_access_store !== null ? Number(subRow.can_access_store) : 1,
+            can_access_finance: subRow.can_access_finance !== undefined && subRow.can_access_finance !== null ? Number(subRow.can_access_finance) : 1,
+            cep: subRow.cep || null,
+            address: subRow.address || null,
+            address_number: subRow.address_number || null,
+            complement: subRow.complement || null,
+            neighborhood: subRow.neighborhood || null,
+            city: subRow.city || null,
+            state: subRow.state || null
+          }
+        });
+      }
+    );
   }
 
   db.get(
@@ -282,6 +382,34 @@ router.put('/me', (req, res) => {
 
   if (!name || !name.trim()) {
     return res.status(400).json({ error: 'O nome é obrigatório.' });
+  }
+
+  // Se for um usuário adicional da Conta Mãe (client_users), atualiza apenas o seu próprio perfil/senha
+  if (decoded.sub_user_id) {
+    const subId = Number(decoded.sub_user_id);
+    if (password && password.trim().length > 0) {
+      const cleanPass = password.trim();
+      if (cleanPass.length < 6) {
+        return res.status(400).json({ error: 'A nova senha deve ter no mínimo 6 caracteres.' });
+      }
+      const pHash = hashPassword(cleanPass);
+      return db.run(
+        `UPDATE client_users SET name = ?, phone = ?, password_hash = ? WHERE id = ? AND client_id = ?`,
+        [name.trim(), finalPhone, pHash, subId, targetUserId],
+        function (err) {
+          if (err) return res.status(500).json({ error: 'Erro ao atualizar perfil e senha.' });
+          return res.json({ success: true, message: 'Perfil e senha atualizados com sucesso.' });
+        }
+      );
+    }
+    return db.run(
+      `UPDATE client_users SET name = ?, phone = ? WHERE id = ? AND client_id = ?`,
+      [name.trim(), finalPhone, subId, targetUserId],
+      function (err) {
+        if (err) return res.status(500).json({ error: 'Erro ao atualizar perfil.' });
+        return res.json({ success: true, message: 'Perfil atualizado com sucesso.' });
+      }
+    );
   }
 
   const hasAvatarUpdate = avatar_url !== undefined;
