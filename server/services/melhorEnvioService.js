@@ -381,6 +381,21 @@ async function addShipmentToCart({
     tags.push({ tag: `PED-${shipment.external_order_id}` });
   }
 
+  // Monta lembrete resumido dos produtos (quantidade + nome + código) para sair impresso junto à etiqueta (options.reminder)
+  const reminderParts = (Array.isArray(items) && items.length > 0)
+    ? items.map(it => {
+        const qty = Math.max(1, parseInt(it.quantity, 10) || 1);
+        const pName = String(it.product_name || '').replace(/\s+/g, ' ').trim();
+        const pCode = String(it.product_code || '').replace(/\s+/g, ' ').trim();
+        if (pName && pCode && !pName.toLowerCase().includes(pCode.toLowerCase())) {
+          return `${qty}x ${pName} [${pCode}]`;
+        }
+        return `${qty}x ${pName || pCode || 'Brinde Personalizado'}`;
+      })
+    : [];
+  const rawReminder = reminderParts.join(' | ').replace(/\s+/g, ' ').trim();
+  const reminderText = rawReminder.length > 140 ? `${rawReminder.slice(0, 137)}...` : rawReminder;
+
   // Correios (PAC=1, SEDEX=2, Mini Envios=17) aceita seguro = 0 sem taxa extra.
   // Transportadoras privadas (Jadlog=3/4, Loggi=31, etc.) exigem insurance_value >= R$ 1,00 igual ao valor total dos produtos/NF.
   const isCorreios = [1, 2, 17].includes(Number(serviceId));
@@ -398,6 +413,9 @@ async function addShipmentToCart({
     platform: 'PersonalizaFlow',
     tags
   };
+  if (reminderText) {
+    optionsPayload.reminder = reminderText;
+  }
   if (cleanInvoiceKey.length === 44) {
     optionsPayload.invoice = { key: cleanInvoiceKey };
   }
