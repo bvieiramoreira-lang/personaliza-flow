@@ -547,9 +547,9 @@
               </select>
             </div>
 
-            <!-- Filtro por Status da Remessa (Somente a caixa) -->
-            <div style="min-width: 195px;">
-              <select id="filter-shipment-status" class="form-control" onchange="filterShipments()" style="height: 38px; font-size: 0.85rem; font-weight: 500; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
+            <!-- Filtro por Status da Remessa (Cliente e Admin) -->
+            <div style="min-width: 185px;">
+              <select id="filter-shipment-status" class="form-control" onchange="filterShipments()" style="height: 38px; font-size: 0.84rem; font-weight: 500; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
                 <option value="all">Todos os Status</option>
                 <option value="em_aberto">Em aberto (Aprovar)</option>
                 <option value="com_erro">Com erro de envio (Corrigir)</option>
@@ -562,9 +562,9 @@
               </select>
             </div>
 
-            <!-- Filtro por Status Melhor Envio (Admin Only) -->
-            <div class="admin-only hidden" style="min-width: 185px;">
-              <select id="filter-shipment-me" class="form-control" onchange="filterShipments()" style="height: 38px; font-size: 0.85rem; font-weight: 500; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
+            <!-- Filtro por Situação da Etiqueta / ME (Liberado para Cliente e Admin) -->
+            <div style="min-width: 180px;">
+              <select id="filter-shipment-me" class="form-control" onchange="filterShipments()" style="height: 38px; font-size: 0.84rem; font-weight: 500; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
                 <option value="all">Etiqueta ME: Todas</option>
                 <option value="not_sent">Sem etiqueta no ME</option>
                 <option value="in_cart">No Carrinho ME</option>
@@ -574,9 +574,27 @@
               </select>
             </div>
 
-            <!-- Busca Textual (Somente a caixa) -->
-            <div style="min-width: 240px; flex: 1.5;">
-              <input type="text" id="filter-shipment-search" class="form-control" placeholder="Buscar por código, pedido, cliente, destinatário..." oninput="filterShipments()" style="height: 38px; font-size: 0.85rem; padding: 0 0.85rem; border-radius: 8px; border: 1px solid #cbd5e1; background-color: #ffffff;">
+            <!-- Filtro por Produto (Cliente e Admin) -->
+            <div style="min-width: 170px; max-width: 240px; flex: 1;">
+              <select id="filter-shipment-product" class="form-control" onchange="filterShipments()" style="height: 38px; font-size: 0.84rem; font-weight: 500; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
+                <option value="all">Todos os Produtos</option>
+              </select>
+            </div>
+
+            <!-- Filtro por Período (Cliente e Admin) -->
+            <div style="min-width: 155px;">
+              <select id="filter-shipment-period" class="form-control" onchange="filterShipments()" style="height: 38px; font-size: 0.84rem; font-weight: 500; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
+                <option value="all">Todo o Período</option>
+                <option value="today">Hoje</option>
+                <option value="7d">Últimos 7 dias</option>
+                <option value="30d">Últimos 30 dias</option>
+                <option value="this_month">Este mês</option>
+              </select>
+            </div>
+
+            <!-- Busca Textual (Código, Pedido, Destinatário, CEP, CPF, NF) -->
+            <div style="min-width: 240px; flex: 2;">
+              <input type="text" id="filter-shipment-search" class="form-control" placeholder="Buscar por código, pedido, destinatário, CEP, CPF, NF..." oninput="filterShipments()" style="height: 38px; font-size: 0.84rem; padding: 0 0.85rem; border-radius: 8px; border: 1px solid #cbd5e1; background-color: #ffffff;">
             </div>
           </div>
 
@@ -4133,6 +4151,6 @@ Headers:
     </div>
   </div>
 
-  <script src="js/app.js?v=1803500016"></script>
+  <script src="js/app.js?v=1803500017"></script>
 </body>
 </html>

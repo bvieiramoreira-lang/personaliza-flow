@@ -1707,6 +1707,7 @@ async function loadShipments() {
     if (detailedShipments.length === 0) {
       window.allDetailedShipments = [];
       populateShipmentClientFilter([]);
+      populateShipmentProductFilter([]);
       const countBadge = document.getElementById('shipments-count-badge');
       if (countBadge) countBadge.textContent = '0 remessas';
 
@@ -1722,6 +1723,7 @@ async function loadShipments() {
     window.allDetailedShipments = detailedShipments;
     shipmentsVisibleCount = SHIPMENTS_PAGE_SIZE;
     populateShipmentClientFilter(detailedShipments);
+    populateShipmentProductFilter(detailedShipments);
     filterShipments();
   } catch (err) {
     console.error('Erro ao carregar remessas:', err);
@@ -1772,20 +1774,89 @@ function populateShipmentClientFilter(detailedShipments) {
   }
 }
 
+function populateShipmentProductFilter(detailedShipments) {
+  const select = document.getElementById('filter-shipment-product');
+  if (!select) return;
+
+  const currentVal = select.value;
+  const productsMap = new Map();
+
+  if (Array.isArray(detailedShipments)) {
+    detailedShipments.forEach(({ items }) => {
+      if (!Array.isArray(items)) return;
+      const seenInShip = new Set();
+      items.forEach(it => {
+        const key = String(it.product_id || it.product_code || it.product_name || '').trim();
+        const label = String(it.product_name || it.product_code || '').trim();
+        if (!key || !label) return;
+        if (!productsMap.has(key)) {
+          productsMap.set(key, { label, count: 0 });
+        }
+        if (!seenInShip.has(key)) {
+          productsMap.get(key).count += 1;
+          seenInShip.add(key);
+        }
+      });
+    });
+  }
+
+  let html = '<option value="all">Todos os Produtos</option>';
+  Array.from(productsMap.entries())
+    .sort((a, b) => b[1].count - a[1].count || a[1].label.localeCompare(b[1].label))
+    .forEach(([key, info]) => {
+      html += `<option value="${escapeHtml(key)}">${escapeHtml(info.label)} (${info.count})</option>`;
+    });
+
+  select.innerHTML = html;
+
+  if (currentVal && productsMap.has(currentVal)) {
+    select.value = currentVal;
+  } else {
+    select.value = 'all';
+  }
+}
+window.populateShipmentProductFilter = populateShipmentProductFilter;
+
 function filterShipments() {
   if (!window.allDetailedShipments) return;
 
   const clientFilter = document.getElementById('filter-shipment-client')?.value || 'all';
   const statusFilter = document.getElementById('filter-shipment-status')?.value || 'all';
   const meFilter = document.getElementById('filter-shipment-me')?.value || 'all';
+  const productFilter = document.getElementById('filter-shipment-product')?.value || 'all';
+  const periodFilter = document.getElementById('filter-shipment-period')?.value || 'all';
   const searchFilter = (document.getElementById('filter-shipment-search')?.value || '').trim().toLowerCase();
   const countBadge = document.getElementById('shipments-count-badge');
   const btnClear = document.getElementById('btn-clear-shipment-filters');
 
-  const isFilterActive = clientFilter !== 'all' || statusFilter !== 'all' || meFilter !== 'all' || searchFilter !== '';
+  const isFilterActive =
+    clientFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    meFilter !== 'all' ||
+    productFilter !== 'all' ||
+    periodFilter !== 'all' ||
+    searchFilter !== '';
 
   if (btnClear) {
     btnClear.style.display = isFilterActive ? 'inline-block' : 'none';
+  }
+
+  // Pré-calcula limites do filtro de período no horário de Brasília
+  let periodStartTs = null;
+  if (periodFilter !== 'all') {
+    const now = new Date();
+    const ymdBR = new Intl.DateTimeFormat('en-CA', { timeZone: BRASILIA_TZ }).format(now);
+    const [brY, brM, brD] = ymdBR.split('-').map(Number);
+    if (periodFilter === 'today') {
+      periodStartTs = new Date(`${ymdBR}T00:00:00-03:00`).getTime();
+    } else if (periodFilter === 'this_month') {
+      const mStr = String(brM).padStart(2, '0');
+      periodStartTs = new Date(`${brY}-${mStr}-01T00:00:00-03:00`).getTime();
+    } else if (periodFilter === '7d') {
+      periodStartTs = now.getTime() - 7 * 86400000;
+    } else if (periodFilter === '30d') {
+      periodStartTs = now.getTime() - 30 * 86400000;
+    }
   }
 
   const filtered = window.allDetailedShipments.filter(({ shipment, items }) => {
@@ -1832,12 +1903,30 @@ function filterShipments() {
       if (meFilter === 'corrigido' && !isCorrectedShip) return false;
     }
 
-    // 3. Filtro por Termo de Busca
+    // 2C. Filtro por Produto
+    if (productFilter !== 'all') {
+      const matchesProd = Array.isArray(items) && items.some(it =>
+        String(it.product_id || it.product_code || it.product_name || '').trim() === String(productFilter)
+      );
+      if (!matchesProd) return false;
+    }
+
+    // 2D. Filtro por Período
+    if (periodStartTs !== null) {
+      const shipTs = getServerTimestamp(s.created_at);
+      if (isNaN(shipTs) || shipTs < periodStartTs) return false;
+    }
+
+    // 3. Filtro por Termo de Busca (código, pedido, cliente, destinatário, CEP, CPF/CNPJ, NF, rastreio, produto)
     if (searchFilter) {
+      const searchDigits = searchFilter.replace(/\D/g, '');
       const matchCode = (s.code || '').toLowerCase().includes(searchFilter);
       const matchExternalOrder = (s.external_order_id || '').toLowerCase().includes(searchFilter);
       const matchClient = (s.client_name || '').toLowerCase().includes(searchFilter);
       const matchRecipient = (s.recipient_name || '').toLowerCase().includes(searchFilter);
+      const matchCep = (s.dest_cep || '').toLowerCase().includes(searchFilter) || (searchDigits && String(s.dest_cep || '').replace(/\D/g, '').includes(searchDigits));
+      const matchDoc = (s.recipient_document || '').toLowerCase().includes(searchFilter) || (searchDigits && String(s.recipient_document || '').replace(/\D/g, '').includes(searchDigits));
+      const matchNf = (s.nf_number || '').toLowerCase().includes(searchFilter);
       const matchCity = (s.dest_city || '').toLowerCase().includes(searchFilter);
       const matchState = (s.dest_state || '').toLowerCase().includes(searchFilter);
       const matchTracking = (s.tracking_code || '').toLowerCase().includes(searchFilter);
@@ -1847,7 +1936,7 @@ function filterShipments() {
         (it.product_code || '').toLowerCase().includes(searchFilter)
       );
 
-      if (!matchCode && !matchExternalOrder && !matchClient && !matchRecipient && !matchCity && !matchState && !matchTracking && !matchCarrier && !matchItems) {
+      if (!matchCode && !matchExternalOrder && !matchClient && !matchRecipient && !matchCep && !matchDoc && !matchNf && !matchCity && !matchState && !matchTracking && !matchCarrier && !matchItems) {
         return false;
       }
     }
@@ -1872,11 +1961,15 @@ function clearShipmentFilters() {
   const clientSelect = document.getElementById('filter-shipment-client');
   const statusSelect = document.getElementById('filter-shipment-status');
   const meSelect = document.getElementById('filter-shipment-me');
+  const productSelect = document.getElementById('filter-shipment-product');
+  const periodSelect = document.getElementById('filter-shipment-period');
   const searchInput = document.getElementById('filter-shipment-search');
 
   if (clientSelect) clientSelect.value = 'all';
   if (statusSelect) statusSelect.value = 'all';
   if (meSelect) meSelect.value = 'all';
+  if (productSelect) productSelect.value = 'all';
+  if (periodSelect) periodSelect.value = 'all';
   if (searchInput) searchInput.value = '';
 
   filterShipments();
