@@ -1799,6 +1799,10 @@ function filterShipments() {
     }
 
     // 2. Filtro por Status
+    const meStatusForFilter = String(s.melhor_envio_status || '').toLowerCase();
+    const hasShipError = Boolean(s.melhor_envio_error) || meStatusForFilter === 'error' || Boolean(s.nf_error);
+    const isCorrectedShip = meStatusForFilter === 'corrigido' && !s.melhor_envio_error && !s.nf_error;
+
     if (statusFilter !== 'all') {
       const statusRaw = (s.status || 'em_aberto').toLowerCase();
       const isEmAberto = statusRaw === 'em_aberto';
@@ -1809,6 +1813,8 @@ function filterShipments() {
       const isCancelado = statusRaw === 'cancelado';
 
       if (statusFilter === 'em_aberto' && !isEmAberto) return false;
+      if (statusFilter === 'com_erro' && !hasShipError) return false;
+      if (statusFilter === 'corrigido' && !isCorrectedShip) return false;
       if (statusFilter === 'preparacao' && !isSeparacao) return false;
       if (statusFilter === 'a_caminho' && !isACaminho) return false;
       if (statusFilter === 'entregue' && !isEntregue) return false;
@@ -1819,11 +1825,11 @@ function filterShipments() {
     // 2B. Filtro por Status Melhor Envio
     if (meFilter !== 'all') {
       const hasMeOrder = Boolean(s.melhor_envio_order_id);
-      const meStatus = String(s.melhor_envio_status || '').toLowerCase();
       if (meFilter === 'not_sent' && hasMeOrder) return false;
-      if (meFilter === 'in_cart' && !(hasMeOrder && ['cart', 'pending', ''].includes(meStatus))) return false;
-      if (meFilter === 'generated' && !(hasMeOrder && ['paid', 'released', 'generated', 'posted', 'delivered'].includes(meStatus))) return false;
-      if (meFilter === 'error' && !s.melhor_envio_error) return false;
+      if (meFilter === 'in_cart' && !(hasMeOrder && ['cart', 'pending', ''].includes(meStatusForFilter))) return false;
+      if (meFilter === 'generated' && !(hasMeOrder && ['paid', 'released', 'generated', 'posted', 'delivered'].includes(meStatusForFilter))) return false;
+      if (meFilter === 'error' && !hasShipError) return false;
+      if (meFilter === 'corrigido' && !isCorrectedShip) return false;
     }
 
     // 3. Filtro por Termo de Busca
@@ -1987,7 +1993,13 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
 
     const isSelected = window.selectedShipmentIds && window.selectedShipmentIds.has(Number(s.id));
     const meStatus = String(s.melhor_envio_status || '').toLowerCase();
+    const hasShippingError = Boolean(s.melhor_envio_error) || meStatus === 'error' || Boolean(s.nf_error);
+    const isCorrectedStatus = meStatus === 'corrigido' && !hasShippingError;
+    const errorTooltipText = s.melhor_envio_error || s.nf_error || 'Erro de dados/CEP no envio — clique em Ver Mais para corrigir.';
+
     let meBadgeHTML = '';
+    let sharedStatusBadgeHTML = '';
+
     if (s.melhor_envio_order_id) {
       if (meStatus === 'canceled') {
         meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 0.2rem 0.58rem; border-radius: 6px;">Cancelada ME</span>`;
@@ -2002,8 +2014,13 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
       } else {
         meBadgeHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: #b45309; background: #fffbeb; border: 1px solid #fcd34d; padding: 0.2rem 0.58rem; border-radius: 6px;">No Carrinho ME</span>`;
       }
-    } else if (s.melhor_envio_error) {
-      meBadgeHTML = `<span title="${escapeHtml(s.melhor_envio_error)}" style="font-size: 0.74rem; font-weight: 700; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 0.2rem 0.58rem; border-radius: 6px; cursor: help;">Erro ME (passe o mouse)</span>`;
+    }
+
+    // Selos de Erro e Corrigido ficam visíveis tanto para o Cliente (para corrigir) quanto para o Admin (para reenviar)
+    if (hasShippingError) {
+      sharedStatusBadgeHTML = `<span onclick="openShipmentDetailModal(${s.id}, true)" title="${escapeHtml(errorTooltipText)}" style="font-size: 0.74rem; font-weight: 800; color: #b91c1c; background: #fef2f2; border: 1px solid #fca5a5; padding: 0.2rem 0.58rem; border-radius: 6px; cursor: pointer;">Erro ME / Dados (clique p/ corrigir)</span>`;
+    } else if (isCorrectedStatus) {
+      sharedStatusBadgeHTML = `<span title="Endereço/dados corrigidos — pronto para nova tentativa de envio ao Melhor Envio" style="font-size: 0.74rem; font-weight: 800; color: #047857; background: #ecfdf5; border: 1px solid #6ee7b7; padding: 0.2rem 0.58rem; border-radius: 6px;">Corrigido • Pronto p/ Reenvio</span>`;
     }
 
     const nfStatus = String(s.nf_status || '').toLowerCase();
@@ -2023,9 +2040,13 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
 
     const cardBorderLeft = isCancelado
       ? 'border-left: 5px solid #ef4444; background: #fffafa;'
-      : (isDevolvido
-        ? 'border-left: 5px solid #ea580c;'
-        : (isEmAberto ? 'border-left: 5px solid #f59e0b;' : ''));
+      : (hasShippingError
+        ? 'border-left: 5px solid #dc2626; background: #fffbfb;'
+        : (isCorrectedStatus
+          ? 'border-left: 5px solid #10b981;'
+          : (isDevolvido
+            ? 'border-left: 5px solid #ea580c;'
+            : (isEmAberto ? 'border-left: 5px solid #f59e0b;' : ''))));
 
     return `
       <div class="shipment-card" style="${cardBorderLeft}${isSelected ? ' box-shadow: 0 0 0 2px #7c3aed;' : ''}">
@@ -2044,6 +2065,7 @@ function renderShipmentCards(detailedShipments, isFiltered = false) {
               Integração API${s.external_order_id ? ' • Pedido #' + escapeHtml(s.external_order_id) : ''}
             </span>
             ` : ''}
+            ${sharedStatusBadgeHTML}
             ${currentRole === 'admin' ? meBadgeHTML : ''}
             ${(currentRole === 'admin' || hasAuthorizedNf) ? nfBadgeHTML : ''}
             ${(isCancelado && s.stock_restored) ? `<span style="font-size: 0.72rem; font-weight: 700; color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 0.18rem 0.55rem; border-radius: 6px;">Estoque estornado</span>` : ''}
@@ -2817,20 +2839,67 @@ window.syncMelhorEnvioTrackings = syncMelhorEnvioTrackings;
 /* --------------------------------------------------------------------------
    MODAIS DE DETALHE E ATUALIZAÇÃO DE STATUS DA REMESSA
    -------------------------------------------------------------------------- */
-async function openShipmentDetailModal(shipmentId) {
-  try {
-    const res = await fetch(`/api/shipments/${shipmentId}`);
-    if (!res.ok) return showToast('Erro ao carregar detalhes da remessa.', 'error');
+function canEditShipmentRecord(s) {
+  if (!s) return false;
+  const shipStatus = String(s.status || '').toLowerCase();
+  const meStatus = String(s.melhor_envio_status || '').toLowerCase();
+  if (['a_caminho', 'dispatched', 'entregue', 'delivered', 'cancelado'].includes(shipStatus)) return false;
+  if (s.melhor_envio_order_id && ['paid', 'released', 'generated', 'posted', 'delivered'].includes(meStatus)) return false;
+  return true;
+}
 
-    const data = await res.json();
-    const s = data.shipment;
-    const items = data.items || [];
-    const packages = data.packages || [];
+function renderShipmentDetailModalView() {
+  const data = window._activeDetailShipmentData;
+  if (!data || !data.shipment) return;
+  const s = data.shipment;
+  const items = data.items || [];
 
-    document.getElementById('shipment-detail-title').textContent = `Remessa ${s.code}`;
+  const meStatus = String(s.melhor_envio_status || '').toLowerCase();
+  const errorMessage = s.melhor_envio_error || s.nf_error || '';
+  const hasError = Boolean(errorMessage) || meStatus === 'error';
+  const isCorrected = meStatus === 'corrigido' && !hasError;
+  const canEdit = canEditShipmentRecord(s);
 
-    const body = document.getElementById('shipment-detail-body');
-    body.innerHTML = `
+  const titleEl = document.getElementById('shipment-detail-title');
+  if (titleEl) titleEl.textContent = `Remessa ${s.code}`;
+
+  const addressLine = [
+    s.dest_address || '',
+    s.dest_number ? `nº ${s.dest_number}` : '',
+    s.dest_complement ? `(${s.dest_complement})` : ''
+  ].filter(Boolean).join(', ');
+  const neighborhoodLine = [
+    s.dest_neighborhood || '',
+    s.dest_city && s.dest_state ? `${s.dest_city} - ${s.dest_state}` : (s.dest_city || s.dest_state || '')
+  ].filter(Boolean).join(' • ');
+
+  const body = document.getElementById('shipment-detail-body');
+  if (!body) return;
+
+  body.innerHTML = `
+      ${hasError ? `
+        <div style="background: #fef2f2; border: 1px solid #fca5a5; border-left: 4px solid #dc2626; border-radius: 8px; padding: 0.8rem 1rem; margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap;">
+          <div style="flex: 1; min-width: 220px;">
+            <div style="font-size: 0.78rem; font-weight: 800; color: #991b1b; text-transform: uppercase;">Erro encontrado ao enviar esta remessa</div>
+            <div style="font-size: 0.84rem; color: #7f1d1d; margin-top: 0.25rem; line-height: 1.4;">${escapeHtml(errorMessage || 'Verifique CEP, endereço ou CPF/CNPJ do destinatário.')}</div>
+          </div>
+          ${canEdit ? `
+            <button type="button" class="btn btn-sm" onclick="renderShipmentDetailEditForm()" style="background: #dc2626; color: #ffffff; border: none; font-weight: 700; padding: 0.45rem 0.85rem; border-radius: 6px; cursor: pointer; white-space: nowrap;">
+              Corrigir Dados Agora
+            </button>
+          ` : ''}
+        </div>
+      ` : ''}
+
+      ${isCorrected ? `
+        <div style="background: #ecfdf5; border: 1px solid #6ee7b7; border-left: 4px solid #10b981; border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 1rem;">
+          <div style="font-size: 0.8rem; font-weight: 800; color: #065f46;">Dados Corrigidos • Pronto para nova tentativa de envio</div>
+          <div style="font-size: 0.78rem; color: #047857; margin-top: 0.15rem;">
+            ${s.corrected_by ? `Corrigido por <strong>${escapeHtml(s.corrected_by)}</strong>` : 'Endereço/dados revisados'}${s.corrected_at ? ` em ${formatServerDateTime(s.corrected_at, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}. A equipe já pode reenviar ao Melhor Envio.
+          </div>
+        </div>
+      ` : ''}
+
       <!-- Identificação do Cliente / Empresa (Sem ícone) -->
       <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.75rem 1rem; display: flex; align-items: center; justify-content: space-between; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.5rem;">
         <div>
@@ -2848,17 +2917,21 @@ async function openShipmentDetailModal(shipmentId) {
 
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1.25rem; background: var(--bg-card-subtle); padding: 1rem; border-radius: 10px; border: 1px solid var(--border-color);">
         <div>
-          <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Destinatário</div>
-          <div style="font-weight: 700; font-size: 1rem; color: var(--text-primary);">${s.recipient_name || 'Não informado'}</div>
-          <div style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 0.2rem;">${s.dest_address || ''}</div>
-          <div style="font-size: 0.85rem; color: var(--text-muted);">${s.dest_city || ''} - ${s.dest_state || ''} | CEP: ${s.dest_cep}</div>
+          <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Destinatário & Endereço</div>
+          <div style="font-weight: 700; font-size: 1rem; color: var(--text-primary); margin-top: 0.15rem;">${escapeHtml(s.recipient_name || 'Não informado')}</div>
+          ${s.recipient_document ? `<div style="font-size: 0.8rem; color: #475569; margin-top: 0.15rem;">CPF/CNPJ: <strong>${escapeHtml(s.recipient_document)}</strong></div>` : ''}
+          ${(s.recipient_phone || s.recipient_email) ? `<div style="font-size: 0.78rem; color: #64748b; margin-top: 0.1rem;">${[s.recipient_phone ? escapeHtml(s.recipient_phone) : '', s.recipient_email ? escapeHtml(s.recipient_email) : ''].filter(Boolean).join(' • ')}</div>` : ''}
+          <div style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 0.35rem;">${escapeHtml(addressLine || 'Endereço não informado')}</div>
+          <div style="font-size: 0.84rem; color: var(--text-muted);">${escapeHtml(neighborhoodLine)}</div>
+          <div style="font-size: 0.84rem; color: #0f172a; font-weight: 700; margin-top: 0.15rem;">CEP: ${escapeHtml(s.dest_cep || 'Não informado')}</div>
+          ${s.notes ? `<div style="font-size: 0.78rem; color: #475569; margin-top: 0.35rem;"><strong>Obs:</strong> ${escapeHtml(s.notes)}</div>` : ''}
         </div>
         <div>
           <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">${canCurrentUserSeeFinance() ? 'Transporte & Valores' : 'Transporte'}</div>
-          <div style="font-weight: 700; color: var(--primary); font-size: 1rem;">${s.selected_carrier} (${s.selected_service})</div>
+          <div style="font-weight: 700; color: var(--primary); font-size: 1rem; margin-top: 0.15rem;">${escapeHtml(s.selected_carrier || '-')} (${escapeHtml(s.selected_service || '-')})</div>
           ${canCurrentUserSeeFinance() ? `<div style="font-size: 0.85rem; color: var(--text-secondary);">Valor do Frete: <strong>R$ ${(s.final_freight_price || 0).toFixed(2)}</strong></div>` : ''}
           <div style="font-size: 0.85rem; color: var(--text-muted);">Prazo: ${s.delivery_days || 0} dias úteis</div>
-          ${s.tracking_code ? `<div style="margin-top: 0.4rem; font-weight: 700; font-size: 0.88rem; color: var(--success-text);">Rastreio: ${s.tracking_code}</div>` : ''}
+          ${s.tracking_code ? `<div style="margin-top: 0.4rem; font-weight: 700; font-size: 0.88rem; color: var(--success-text);">Rastreio: ${escapeHtml(s.tracking_code)}</div>` : ''}
         </div>
       </div>
 
@@ -2869,8 +2942,8 @@ async function openShipmentDetailModal(shipmentId) {
             <div style="display: flex; align-items: center; gap: 0.75rem;">
               <img src="${item.image_url || 'https://placehold.co/50'}" style="width: 40px; height: 40px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border-color);">
               <div>
-                <div style="font-weight: 600; color: var(--text-primary);">${item.product_name}</div>
-                <div style="font-size: 0.78rem; color: var(--text-muted);">Código: ${item.product_code}</div>
+                <div style="font-weight: 600; color: var(--text-primary);">${escapeHtml(item.product_name)}</div>
+                <div style="font-size: 0.78rem; color: var(--text-muted);">Código: ${escapeHtml(item.product_code)}</div>
               </div>
             </div>
             <div style="font-weight: 700; font-size: 0.9rem;">${item.quantity} un.</div>
@@ -2902,19 +2975,244 @@ async function openShipmentDetailModal(shipmentId) {
       ` : ''}
     `;
 
-    const actionsContainer = document.getElementById('shipment-detail-actions');
-    if (actionsContainer) {
-      actionsContainer.innerHTML = `
-        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-          <button type="button" class="btn btn-secondary admin-only ${currentRole === 'admin' ? '' : 'hidden'}" onclick="printPickingSlip(${s.id})" style="font-size: 0.82rem; padding: 0.45rem 0.85rem; background: #ffffff; border: 1px solid #cbd5e1; color: #334155;">
-            Ordem de Separação
+  const actionsContainer = document.getElementById('shipment-detail-actions');
+  if (actionsContainer) {
+    actionsContainer.innerHTML = `
+      <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+        ${canEdit ? `
+          <button type="button" class="btn btn-primary" onclick="renderShipmentDetailEditForm()" style="font-size: 0.82rem; padding: 0.45rem 0.95rem; font-weight: 700; ${hasError ? 'background: #dc2626; border-color: #b91c1c;' : ''}">
+            ${hasError ? 'Editar / Corrigir Endereço' : 'Editar Dados / Endereço'}
           </button>
-          <button type="button" class="btn btn-secondary admin-only ${currentRole === 'admin' ? '' : 'hidden'}" onclick="printShippingLabel(${s.id})" style="font-size: 0.82rem; padding: 0.45rem 0.85rem; background: #ffffff; border: 1px solid #cbd5e1; color: #334155;">
-            Etiqueta de Envio
-          </button>
+        ` : ''}
+        <button type="button" class="btn btn-secondary admin-only ${currentRole === 'admin' ? '' : 'hidden'}" onclick="printPickingSlip(${s.id})" style="font-size: 0.82rem; padding: 0.45rem 0.85rem; background: #ffffff; border: 1px solid #cbd5e1; color: #334155;">
+          Ordem de Separação
+        </button>
+        <button type="button" class="btn btn-secondary admin-only ${currentRole === 'admin' ? '' : 'hidden'}" onclick="printShippingLabel(${s.id})" style="font-size: 0.82rem; padding: 0.45rem 0.85rem; background: #ffffff; border: 1px solid #cbd5e1; color: #334155;">
+          Etiqueta de Envio
+        </button>
+      </div>
+      <button type="button" class="btn btn-secondary" onclick="closeModal('modal-shipment-detail')" style="background: #ffffff; border: 1px solid #cbd5e1; color: #334155;">Fechar</button>
+    `;
+  }
+}
+window.renderShipmentDetailModalView = renderShipmentDetailModalView;
+
+function renderShipmentDetailEditForm() {
+  const data = window._activeDetailShipmentData;
+  if (!data || !data.shipment) return;
+  const s = data.shipment;
+
+  if (!canEditShipmentRecord(s)) {
+    return showToast('Esta remessa já foi despachada, cancelada ou possui etiqueta emitida e não pode mais ser editada.', 'warning');
+  }
+
+  const meStatus = String(s.melhor_envio_status || '').toLowerCase();
+  const errorMessage = s.melhor_envio_error || s.nf_error || '';
+  const hasError = Boolean(errorMessage) || meStatus === 'error';
+
+  const titleEl = document.getElementById('shipment-detail-title');
+  if (titleEl) titleEl.textContent = `Editar Remessa ${s.code}`;
+
+  const body = document.getElementById('shipment-detail-body');
+  if (!body) return;
+
+  body.innerHTML = `
+    ${hasError ? `
+      <div style="background: #fef2f2; border: 1px solid #fca5a5; border-left: 4px solid #dc2626; border-radius: 8px; padding: 0.75rem 0.95rem; margin-bottom: 1rem;">
+        <div style="font-size: 0.76rem; font-weight: 800; color: #991b1b; text-transform: uppercase;">Erro reportado na remessa</div>
+        <div style="font-size: 0.82rem; color: #7f1d1d; margin-top: 0.2rem; line-height: 1.4;">${escapeHtml(errorMessage || 'Corrija o CEP, endereço ou CPF/CNPJ abaixo.')}</div>
+      </div>
+    ` : ''}
+
+    <form id="form-edit-shipment-details" onsubmit="submitEditShipmentDetails(event)">
+      <input type="hidden" id="edit-ship-id" value="${s.id}">
+
+      <div style="font-size: 0.76rem; font-weight: 800; color: var(--primary); text-transform: uppercase; margin-bottom: 0.55rem;">1. Dados do Destinatário</div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 1rem;">
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="edit-ship-recipient-name">Nome Completo <span style="color:#ef4444;">*</span></label>
+          <input type="text" id="edit-ship-recipient-name" value="${escapeHtml(s.recipient_name || '')}" required>
         </div>
-        <button type="button" class="btn btn-secondary" onclick="closeModal('modal-shipment-detail')" style="background: #ffffff; border: 1px solid #cbd5e1; color: #334155;">Fechar</button>
-      `;
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="edit-ship-recipient-doc">CPF / CNPJ</label>
+          <input type="text" id="edit-ship-recipient-doc" value="${escapeHtml(s.recipient_document || '')}" placeholder="Somente números ou formatado">
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="edit-ship-recipient-phone">Telefone / WhatsApp</label>
+          <input type="text" id="edit-ship-recipient-phone" value="${escapeHtml(s.recipient_phone || '')}" placeholder="(00) 00000-0000">
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="edit-ship-recipient-email">E-mail</label>
+          <input type="email" id="edit-ship-recipient-email" value="${escapeHtml(s.recipient_email || '')}" placeholder="email@destinatario.com">
+        </div>
+      </div>
+
+      <div style="font-size: 0.76rem; font-weight: 800; color: var(--primary); text-transform: uppercase; margin-bottom: 0.55rem; padding-top: 0.75rem; border-top: 1px solid #e2e8f0;">2. Endereço de Entrega</div>
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 0.85rem;">
+        <div class="form-group" style="margin-bottom: 0; grid-column: span 2;">
+          <label for="edit-ship-cep">CEP <span style="color:#ef4444;">*</span></label>
+          <div style="display: flex; gap: 0.4rem;">
+            <input type="text" id="edit-ship-cep" value="${escapeHtml(s.dest_cep || '')}" placeholder="00000-000" maxlength="9" onblur="lookupEditShipmentCep()" required style="flex: 1;">
+            <button type="button" id="btn-edit-ship-cep" class="btn btn-secondary btn-sm" onclick="lookupEditShipmentCep(true)" style="white-space: nowrap; font-size: 0.76rem; font-weight: 700;">Buscar CEP</button>
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="edit-ship-city">Cidade <span style="color:#ef4444;">*</span></label>
+          <input type="text" id="edit-ship-city" value="${escapeHtml(s.dest_city || '')}" required>
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="edit-ship-state">UF <span style="color:#ef4444;">*</span></label>
+          <input type="text" id="edit-ship-state" value="${escapeHtml(s.dest_state || '')}" maxlength="2" style="text-transform: uppercase;" required>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 0; grid-column: span 3;">
+          <label for="edit-ship-address">Endereço (Rua / Avenida) <span style="color:#ef4444;">*</span></label>
+          <input type="text" id="edit-ship-address" value="${escapeHtml(s.dest_address || '')}" required>
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="edit-ship-number">Número</label>
+          <input type="text" id="edit-ship-number" value="${escapeHtml(s.dest_number || 'S/N')}" placeholder="S/N">
+        </div>
+
+        <div class="form-group" style="margin-bottom: 0; grid-column: span 2;">
+          <label for="edit-ship-neighborhood">Bairro</label>
+          <input type="text" id="edit-ship-neighborhood" value="${escapeHtml(s.dest_neighborhood || '')}">
+        </div>
+        <div class="form-group" style="margin-bottom: 0; grid-column: span 2;">
+          <label for="edit-ship-complement">Complemento</label>
+          <input type="text" id="edit-ship-complement" value="${escapeHtml(s.dest_complement || '')}" placeholder="Apto, Bloco, Referência">
+        </div>
+      </div>
+
+      <div class="form-group" style="margin-bottom: 0;">
+        <label for="edit-ship-notes">Observações (opcional)</label>
+        <input type="text" id="edit-ship-notes" value="${escapeHtml(s.notes || '')}" placeholder="Observações internas ou referência">
+      </div>
+    </form>
+  `;
+
+  const actionsContainer = document.getElementById('shipment-detail-actions');
+  if (actionsContainer) {
+    actionsContainer.innerHTML = `
+      <button type="button" class="btn btn-secondary" onclick="renderShipmentDetailModalView()" style="background: #ffffff; border: 1px solid #cbd5e1; color: #334155;">
+        Voltar aos Detalhes
+      </button>
+      <button type="button" id="btn-save-edit-shipment" class="btn btn-primary" onclick="document.getElementById('form-edit-shipment-details')?.requestSubmit()" style="font-weight: 700; ${hasError ? 'background: #16a34a; border-color: #15803d;' : ''}">
+        ${hasError ? 'Salvar e Marcar como Corrigido' : 'Salvar Alterações'}
+      </button>
+    `;
+  }
+}
+window.renderShipmentDetailEditForm = renderShipmentDetailEditForm;
+
+async function lookupEditShipmentCep(showFeedback = false) {
+  const cepInput = document.getElementById('edit-ship-cep');
+  if (!cepInput) return;
+  const digits = String(cepInput.value || '').replace(/\D/g, '');
+  if (digits.length !== 8) {
+    if (showFeedback) showToast('Digite um CEP válido com 8 números.', 'warning');
+    return;
+  }
+
+  const btn = document.getElementById('btn-edit-ship-cep');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Buscando...';
+  }
+
+  try {
+    const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+    const data = await res.json();
+    if (data && !data.erro) {
+      if (data.logradouro) document.getElementById('edit-ship-address').value = data.logradouro;
+      if (data.bairro) document.getElementById('edit-ship-neighborhood').value = data.bairro;
+      if (data.localidade) document.getElementById('edit-ship-city').value = data.localidade;
+      if (data.uf) document.getElementById('edit-ship-state').value = data.uf;
+      if (showFeedback) showToast('Endereço preenchido pelo CEP!', 'success');
+    } else if (showFeedback) {
+      showToast('CEP não encontrado na base dos Correios (ViaCEP). Verifique os dígitos.', 'error');
+    }
+  } catch (err) {
+    if (showFeedback) showToast('Não foi possível consultar o CEP no momento.', 'warning');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Buscar CEP';
+    }
+  }
+}
+window.lookupEditShipmentCep = lookupEditShipmentCep;
+
+async function submitEditShipmentDetails(event) {
+  event.preventDefault();
+  const shipmentId = document.getElementById('edit-ship-id')?.value;
+  if (!shipmentId) return;
+
+  const payload = {
+    recipient_name: document.getElementById('edit-ship-recipient-name')?.value?.trim() || '',
+    recipient_document: document.getElementById('edit-ship-recipient-doc')?.value?.trim() || '',
+    recipient_phone: document.getElementById('edit-ship-recipient-phone')?.value?.trim() || '',
+    recipient_email: document.getElementById('edit-ship-recipient-email')?.value?.trim() || '',
+    dest_cep: document.getElementById('edit-ship-cep')?.value?.trim() || '',
+    dest_address: document.getElementById('edit-ship-address')?.value?.trim() || '',
+    dest_number: document.getElementById('edit-ship-number')?.value?.trim() || 'S/N',
+    dest_neighborhood: document.getElementById('edit-ship-neighborhood')?.value?.trim() || '',
+    dest_complement: document.getElementById('edit-ship-complement')?.value?.trim() || '',
+    dest_city: document.getElementById('edit-ship-city')?.value?.trim() || '',
+    dest_state: (document.getElementById('edit-ship-state')?.value?.trim() || '').toUpperCase(),
+    notes: document.getElementById('edit-ship-notes')?.value?.trim() || ''
+  };
+
+  const btn = document.getElementById('btn-save-edit-shipment');
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Salvando...';
+  }
+
+  try {
+    const res = await fetch(`/api/shipments/${shipmentId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Erro ao salvar alterações da remessa.');
+
+    if (window._activeDetailShipmentData && data.shipment) {
+      window._activeDetailShipmentData.shipment = data.shipment;
+    }
+
+    showToast(data.message || 'Dados da remessa atualizados com sucesso!', 'success');
+    renderShipmentDetailModalView();
+
+    if (typeof loadShipments === 'function') {
+      loadShipments();
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+    alert(err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+}
+window.submitEditShipmentDetails = submitEditShipmentDetails;
+
+async function openShipmentDetailModal(shipmentId, startInEditMode = false) {
+  try {
+    const res = await fetch(`/api/shipments/${shipmentId}`);
+    if (!res.ok) return showToast('Erro ao carregar detalhes da remessa.', 'error');
+
+    const data = await res.json();
+    window._activeDetailShipmentData = data;
+
+    if (startInEditMode && canEditShipmentRecord(data.shipment)) {
+      renderShipmentDetailEditForm();
+    } else {
+      renderShipmentDetailModalView();
     }
 
     document.getElementById('modal-shipment-detail').classList.remove('hidden');

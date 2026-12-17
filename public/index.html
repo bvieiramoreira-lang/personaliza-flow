@@ -548,10 +548,12 @@
             </div>
 
             <!-- Filtro por Status da Remessa (Somente a caixa) -->
-            <div style="min-width: 175px;">
+            <div style="min-width: 195px;">
               <select id="filter-shipment-status" class="form-control" onchange="filterShipments()" style="height: 38px; font-size: 0.85rem; font-weight: 500; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
                 <option value="all">Todos os Status</option>
                 <option value="em_aberto">Em aberto (Aprovar)</option>
+                <option value="com_erro">Com erro de envio (Corrigir)</option>
+                <option value="corrigido">Corrigido (Pronto p/ reenvio)</option>
                 <option value="preparacao">Em preparação</option>
                 <option value="a_caminho">Em transporte</option>
                 <option value="entregue">Entregue</option>
@@ -561,13 +563,14 @@
             </div>
 
             <!-- Filtro por Status Melhor Envio (Admin Only) -->
-            <div class="admin-only hidden" style="min-width: 175px;">
+            <div class="admin-only hidden" style="min-width: 185px;">
               <select id="filter-shipment-me" class="form-control" onchange="filterShipments()" style="height: 38px; font-size: 0.85rem; font-weight: 500; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
                 <option value="all">Etiqueta ME: Todas</option>
                 <option value="not_sent">Sem etiqueta no ME</option>
                 <option value="in_cart">No Carrinho ME</option>
                 <option value="generated">Gerada / Paga ME</option>
                 <option value="error">Com erro no ME</option>
+                <option value="corrigido">Corrigido (Reenviar ME)</option>
               </select>
             </div>
 
@@ -3364,7 +3367,7 @@ Headers:
 
   <!-- MODAL 5: DETALHES COMPLETOS DO ENVIO -->
   <div id="modal-shipment-detail" class="modal-backdrop hidden">
-    <div class="modal-content" style="max-width: 650px;">
+    <div class="modal-content" style="max-width: 720px;">
       <div class="modal-header">
         <h2 class="card-title" id="shipment-detail-title">Detalhes do Envio</h2>
         <button class="modal-close" onclick="closeModal('modal-shipment-detail')">&times;</button>
@@ -4130,6 +4133,6 @@ Headers:
     </div>
   </div>
 
-  <script src="js/app.js?v=1803500015"></script>
+  <script src="js/app.js?v=1803500016"></script>
 </body>
 </html>

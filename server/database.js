@@ -385,6 +385,9 @@ db.serialize(() => {
   db.run(`ALTER TABLE shipments ADD COLUMN bling_nfe_id TEXT`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN nf_error TEXT`, () => {});
   db.run(`ALTER TABLE shipments ADD COLUMN nf_issued_at DATETIME`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN corrected_at DATETIME`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN corrected_by TEXT`, () => {});
+  db.run(`ALTER TABLE shipments ADD COLUMN notes TEXT DEFAULT ''`, () => {});
 
   // Índices não-destrutivos para carregamento em lote e idempotência de integração
   db.run(`CREATE INDEX IF NOT EXISTS idx_shipments_client_ext_order ON shipments(client_id, external_order_id)`, () => {});

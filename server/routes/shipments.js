@@ -723,7 +723,7 @@ router.post('/melhor-envio/cart', async (req, res) => {
             if (!nfRes.ok || !nfRes.nf_key || String(nfRes.nf_key).replace(/\D/g, '').length !== 44) {
               const errMsg = `NF-e não emitida: ${nfRes.error || 'Não foi possível obter a chave de 44 dígitos no Bling.'}`;
               await dbRunAsync(
-                `UPDATE shipments SET melhor_envio_error = ? WHERE id = ?`,
+                `UPDATE shipments SET melhor_envio_status = 'error', melhor_envio_error = ? WHERE id = ?`,
                 [errMsg.slice(0, 500), s.id]
               );
               failed += 1;
@@ -878,7 +878,7 @@ router.post('/melhor-envio/cart', async (req, res) => {
         } catch (meErr) {
           const errMsg = meErr.message || 'Falha ao enviar para o carrinho Melhor Envio.';
           await dbRunAsync(
-            `UPDATE shipments SET melhor_envio_error = ? WHERE id = ?`,
+            `UPDATE shipments SET melhor_envio_status = 'error', melhor_envio_error = ? WHERE id = ?`,
             [errMsg.slice(0, 500), s.id]
           );
           failed += 1;
@@ -1332,6 +1332,137 @@ router.get('/:id', (req, res) => {
         });
       });
     });
+  });
+});
+
+// 5B. Editar dados do destinatário e endereço da remessa (Admin ou Cliente dono da remessa)
+// Se a remessa estava com erro (ME / CEP / NF), limpa o erro e marca como 'corrigido' para nova tentativa de envio
+router.put('/:id', (req, res) => {
+  const shipmentId = parseInt(req.params.id, 10);
+  if (isNaN(shipmentId)) {
+    return res.status(400).json({ error: 'ID da remessa inválido.' });
+  }
+
+  db.get('SELECT * FROM shipments WHERE id = ?', [shipmentId], (err, shipment) => {
+    if (err) return res.status(500).json({ error: err.message });
+    if (!shipment) return res.status(404).json({ error: 'Remessa não encontrada.' });
+
+    if (
+      req.isClient &&
+      Number(shipment.client_id) !== Number(req.clientId) &&
+      Number(shipment.parent_client_id) !== Number(req.clientId) &&
+      Number(shipment.billing_client_id) !== Number(req.clientId)
+    ) {
+      return res.status(403).json({ error: 'Você não tem permissão para editar esta remessa.' });
+    }
+
+    const shipStatus = String(shipment.status || '').toLowerCase();
+    const meStatus = String(shipment.melhor_envio_status || '').toLowerCase();
+
+    if (['a_caminho', 'dispatched', 'entregue', 'delivered', 'cancelado'].includes(shipStatus)) {
+      return res.status(400).json({ error: 'Não é possível editar uma remessa que já foi despachada, entregue ou cancelada.' });
+    }
+    if (shipment.melhor_envio_order_id && ['paid', 'released', 'generated', 'posted', 'delivered'].includes(meStatus)) {
+      return res.status(400).json({ error: 'Não é possível editar o endereço pois esta remessa já possui etiqueta paga/emitida no Melhor Envio.' });
+    }
+
+    const body = req.body || {};
+    const recipientName = String(body.recipient_name !== undefined ? body.recipient_name : (shipment.recipient_name || '')).trim();
+    const recipientDocRaw = body.recipient_document !== undefined ? body.recipient_document : (shipment.recipient_document || '');
+    const recipientDocDigits = String(recipientDocRaw || '').replace(/\D/g, '');
+    const recipientPhone = String(body.recipient_phone !== undefined ? body.recipient_phone : (shipment.recipient_phone || '')).trim();
+    const recipientEmail = String(body.recipient_email !== undefined ? body.recipient_email : (shipment.recipient_email || '')).trim();
+
+    const destCepDigits = String(body.dest_cep !== undefined ? body.dest_cep : (shipment.dest_cep || '')).replace(/\D/g, '');
+    const destAddress = String(body.dest_address !== undefined ? body.dest_address : (shipment.dest_address || '')).trim();
+    const destNumber = String(body.dest_number !== undefined ? body.dest_number : (shipment.dest_number || 'S/N')).trim() || 'S/N';
+    const destComplement = String(body.dest_complement !== undefined ? body.dest_complement : (shipment.dest_complement || '')).trim();
+    const destNeighborhood = String(body.dest_neighborhood !== undefined ? body.dest_neighborhood : (shipment.dest_neighborhood || '')).trim();
+    const destCity = String(body.dest_city !== undefined ? body.dest_city : (shipment.dest_city || '')).trim();
+    const destState = String(body.dest_state !== undefined ? body.dest_state : (shipment.dest_state || '')).trim().toUpperCase().slice(0, 2);
+    const notes = body.notes !== undefined ? String(body.notes || '').trim() : (shipment.notes || '');
+
+    if (!recipientName) {
+      return res.status(400).json({ error: 'Informe o nome do destinatário.' });
+    }
+    if (recipientDocDigits && recipientDocDigits.length !== 11 && recipientDocDigits.length !== 14) {
+      return res.status(400).json({ error: 'CPF/CNPJ do destinatário inválido (informe 11 dígitos para CPF ou 14 para CNPJ).' });
+    }
+    if (destCepDigits.length !== 8) {
+      return res.status(400).json({ error: 'CEP de destino inválido. Informe exatamente 8 dígitos.' });
+    }
+    if (!destAddress || !destCity || destState.length !== 2) {
+      return res.status(400).json({ error: 'Preencha endereço, cidade e UF (2 letras) do destinatário.' });
+    }
+
+    const hadError = Boolean(shipment.melhor_envio_error) || meStatus === 'error' || Boolean(shipment.nf_error);
+    const nextMeStatus = hadError ? 'corrigido' : shipment.melhor_envio_status;
+    const correctedBy = req.isClient ? 'Cliente' : 'Admin';
+
+    db.run(
+      `UPDATE shipments
+       SET recipient_name = ?,
+           recipient_document = ?,
+           recipient_phone = ?,
+           recipient_email = ?,
+           dest_cep = ?,
+           dest_address = ?,
+           dest_number = ?,
+           dest_complement = ?,
+           dest_neighborhood = ?,
+           dest_city = ?,
+           dest_state = ?,
+           notes = ?,
+           melhor_envio_status = ?,
+           melhor_envio_error = CASE WHEN ? = 1 THEN NULL ELSE melhor_envio_error END,
+           nf_error = CASE WHEN ? = 1 THEN NULL ELSE nf_error END,
+           corrected_at = CURRENT_TIMESTAMP,
+           corrected_by = ?
+       WHERE id = ?`,
+      [
+        recipientName,
+        recipientDocDigits || null,
+        recipientPhone || null,
+        recipientEmail || null,
+        destCepDigits,
+        destAddress,
+        destNumber,
+        destComplement,
+        destNeighborhood,
+        destCity,
+        destState,
+        notes,
+        nextMeStatus,
+        hadError ? 1 : 0,
+        hadError ? 1 : 0,
+        correctedBy,
+        shipmentId
+      ],
+      function (uErr) {
+        if (uErr) {
+          console.error('Erro ao atualizar dados da remessa:', uErr);
+          return res.status(500).json({ error: 'Erro ao salvar alterações da remessa.' });
+        }
+
+        db.get(
+          `SELECT s.*, c.name AS client_name, c.branch_number AS client_branch, c.email AS client_email, c.cnpj_cpf AS client_cnpj_cpf, c.phone AS client_phone
+           FROM shipments s
+           LEFT JOIN clients c ON s.client_id = c.id
+           WHERE s.id = ?`,
+          [shipmentId],
+          (gErr, updated) => {
+            res.json({
+              success: true,
+              was_error_corrected: hadError,
+              message: hadError
+                ? 'Dados corrigidos! Status alterado para "Corrigido" — pronto para nova tentativa de envio ao Melhor Envio.'
+                : 'Dados da remessa atualizados com sucesso!',
+              shipment: updated || shipment
+            });
+          }
+        );
+      }
+    );
   });
 });
 
